@@ -1,0 +1,103 @@
+Original Blueprint logic, captured 2026-10-28 before porting to C++.
+Binary copies of the assets are in ./Content. Original property values are in original_values.json.
+Format: S-expression dump of each event graph (one statement per executed node).
+
+======================================================================
+BP_ISLController  (parent: Actor)
+Variables: Avatar (Actor), MontageMap (Map<string, AnimMontage>, 244 entries), DefaultMontage (AnimMontage = AM_lesson)
+======================================================================
+(event EventBeginPlay
+  (Set DefaultMontage "/Game/Montages/AM_lesson.AM_lesson")
+  (bind comp (AddComponent PixelStreamingInput))
+  (BindEventToOnInputEvent comp OnMessageReceived))
+
+(event Custom|OnMessageReceived (Descriptor)
+  (bind cleaned (String|Replace Descriptor From="\" To="" SearchCase=IgnoreCase))
+  (PrintString (Append "Input From Pixel Streaming: " Descriptor) color=(0,0.66,1) duration=10)
+  (PrintString cleaned color=(0,0.66,1) duration=10)
+  (bind json (Json|LoadJsonFromString cleaned))
+  (bind animation (Json|GetField json "animation"))   ; string
+  (bind speed (Json|GetField json "speed"))           ; float
+  (PrintString animation color=(1,0.03,0.1) duration=10)
+  (PrintString (BuildString(Float) speed) color=(1,0.03,0.1) duration=10)
+  (bind mesh (GetComponentByClass Avatar SkeletalMeshComponent))
+  (IsValid (Map|Find MontageMap animation)
+    (:"Is Valid"
+      (PlayMontage mesh (Map|Find MontageMap animation) PlayRate=speed StartingPosition=0 StartingSection=None bShouldStopAllMontages=false))
+    (:"Is Not Valid"
+      (PrintString "Montage Not Valid" color=(0,0.66,1) duration=2)
+      (PlayMontage mesh DefaultMontage PlayRate=1 StartingPosition=0 StartingSection=None bShouldStopAllMontages=false))))
+
+; Unconnected leftovers: GetSubstring(Descriptor, 1, Len(Descriptor) - 2)
+
+======================================================================
+Level Blueprint: Main  (parent: LevelScriptActor)
+Variables: CurrentMetaHuman (Actor, default None), TempMetaHuman (Actor), MenuWidget (WBP_ControlMenu), MenuWidgetOld (WBP_ControlMenu)
+======================================================================
+(event EventBeginPlay)          ; NOTHING CONNECTED
+(event EventTick)               ; nothing connected
+
+(event Key 1 :Pressed / Custom|OnPress1_Event
+  (PlayMontage (GetComponentByClass CurrentMetaHuman SkeletalMeshComponent) AM_1 PlayRate=1 bShouldStopAllMontages=true))
+(event Key 2 :Pressed / Custom|OnPress2_Event   ... same with AM_2)
+(event Key 3 :Pressed / Custom|OnPress3_Event   ... same with AM_3)
+(event Key 4 :Pressed / Custom|OnPress4_Event   ... same with AM_4)
+
+(event Key M :Pressed / Custom|SwitchKioko_Event
+  (bind new (SpawnActor BP_Kioko_C (GetActorTransform CurrentMetaHuman) AlwaysSpawn MultiplyWithRoot))
+  (SetAnimInstanceClass (GetComponentByClass new SkeletalMeshComponent) ABP_ISL_C)
+  (Set TempMetaHuman CurrentMetaHuman)
+  (Set CurrentMetaHuman new)
+  (DestroyActor TempMetaHuman))
+(event Key N :Pressed / Custom|SwitchVivian_Event   ... same with BP_Vivian_C)
+
+(event Key LeftMouseButton
+  (:Pressed  (PressPointerKey   (GetComponentByClass BP_MenuContainer WidgetInteractionComponent) LeftMouseButton))
+  (:Released (ReleasePointerKey (GetComponentByClass BP_MenuContainer WidgetInteractionComponent) LeftMouseButton)))
+
+; ---- Disconnected chain (no exec input; never ran) ----
+; (Cast (GetUserWidgetObject BP_MenuContainer.MenuWidget) WBP_ControlMenu
+;   (Set MenuWidget as-cast)
+;   (Set bShowMouseCursor (GetPlayerController 0) true)
+;   (SetInputModeGameAndUI (GetPlayerController 0) MenuWidget DoNotLock bHideCursorDuringCapture=true bFlushInput=false)
+;   (Set MenuWidgetOld None)
+;   (Set CurrentMetaHuman BP_Vivian)            ; level actor reference
+;   (Assign MenuWidget.OnPress1 OnPress1_Event) ... OnPress2..4, SwitchKioko, SwitchVivian)
+; ---- Disconnected: spawn BP_MenuContainer at camera location + forward*100, rotation camera + (0,180,0)
+
+======================================================================
+WBP_ControlMenu  (parent: UserWidget)
+Widgets: Button_1 "One", Button_2 "Two", Button_3 "Three", Button_4 "Four", Button_Vivian "Vivian", Button_Kioko "Kioko"
+Event dispatchers: OnPress1, OnPress2, OnPress3, OnPress4, SwitchVivian, SwitchKioko
+======================================================================
+(event OnClicked(Button_1) (Call OnPress1))
+(event OnClicked(Button_2) (Call OnPress2))
+(event OnClicked(Button_3) (Call OnPress3))
+(event OnClicked(Button_4) (Call OnPress4))
+(event OnClicked(Button_Vivian) (Call SwitchVivian))
+(event OnClicked(Button_Kioko) (Call SwitchKioko))
+
+======================================================================
+BP_MenuContainer  (parent: Actor)
+Components: DefaultSceneRoot > MenuWidget (WidgetComponent, WBP_ControlMenu, 1920x1080, World space) > WidgetInteraction (Source=Mouse)
+Placed instance is Actor Hidden In Game = true.
+======================================================================
+(event EventBeginPlay) (event ActorBeginOverlap) (event Tick)   ; all empty
+
+======================================================================
+ABP_ISL  (parent: AnimInstance)
+AnimGraph: Input Pose -> Slot 'DefaultSlot' -> Output Pose   (plus unconnected cached-pose / layered-blend / inertialization nodes)
+======================================================================
+(event BlueprintUpdateAnimation)   ; empty (TryGetPawnOwner unconnected)
+
+======================================================================
+EUW_FillMontageMap  (parent: EditorUtilityWidget)  -- editor tool
+======================================================================
+(event OnClicked(FillMontageButton)
+  (Cast (LoadAsset "/Game/BP_ISLController.BP_ISLController") BP_ISLController   ; loads the UBlueprint, so this cast always fails
+    (:then
+      (Clear MontageMap)
+      (for asset (GetAssetsByPath "/Game/Montages" recursive)
+        (Map|Add MontageMap (Replace (GetFullName asset) "AM_" "") (Cast asset AnimMontage)))
+      (SaveLoadedAsset "/Game/BP_ISLController.BP_ISLController"))
+    (:CastFailed (PrintString "failed"))))
