@@ -13,6 +13,7 @@
 
 class AISLMenuContainer;
 class APlayerController;
+class ASkyLight;
 class UISLDemoMenuWidget;
 class UAnimInstance;
 class UPixelStreamingInput;
@@ -103,6 +104,7 @@ public:
 	/**
 	 * Replaces the avatar with a new actor of the class registered under AvatarName in AvatarClasses,
 	 * spawned at the old avatar's transform and given AvatarAnimClass. The old avatar is destroyed.
+	 * Fails in a packaged build that does not include that avatar.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ISL")
 	AActor* SwitchAvatar(FName AvatarName);
@@ -162,6 +164,14 @@ public:
 	/** Logs SignName's timing and its sampled wrist distances from rest, to check or tune TimingSettings. */
 	UFUNCTION(BlueprintCallable, Category = "ISL|Test")
 	void LogSignTiming(const FString& SignName);
+
+	/** The overall graphics quality: 0 Low, 1 Medium, 2 High, 3 Epic, or -1 for a mix, as the first-run benchmark may pick. */
+	UFUNCTION(BlueprintPure, Category = "ISL|Quality")
+	int32 GetQualityLevel() const;
+
+	/** Sets every scalability group to Level (0 Low to 3 Epic) and saves it for the next launch. */
+	UFUNCTION(BlueprintCallable, Category = "ISL|Quality")
+	void SetQualityLevel(int32 Level);
 
 	/** The MetaHuman currently signing. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ISL")
@@ -231,9 +241,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ISL|Playback", meta = (ClampMin = "0"))
 	int32 MaxQueuedSigns = 0;
 
-	/** Avatars SwitchAvatar can spawn, by name. */
+	/**
+	 * Avatars SwitchAvatar can spawn, by name. Soft references, so a packaged build only carries the avatars the level
+	 * places: a MetaHuman is several hundred MB.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ISL|Avatar")
-	TMap<FName, TSubclassOf<AActor>> AvatarClasses;
+	TMap<FName, TSoftClassPtr<AActor>> AvatarClasses;
 
 	/** Anim class given to the skeletal mesh of a newly spawned avatar. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ISL|Avatar")
@@ -268,6 +281,14 @@ public:
 	/** Also show DemoMenuClass in Play In Editor. Off, so the Pixel Streaming view stays clear of it. */
 	UPROPERTY(EditAnywhere, Category = "ISL|Menu")
 	bool bShowDemoMenuInEditor = false;
+
+	/**
+	 * Intensity of the sky light that stands in for Lumen's bounce light when Lumen is off (Low global illumination
+	 * quality, or a GPU without Lumen support); without it the shadowed side of the avatar's face goes black.
+	 * 0 turns it off.
+	 */
+	UPROPERTY(EditAnywhere, Category = "ISL|Quality", meta = (ClampMin = "0"))
+	float FillLightIntensity = 1.f;
 
 	/** The .srt file PlaySubtitleFile and the ISL.Srt console command play when given none. */
 	UPROPERTY(EditAnywhere, Category = "ISL|Test", meta = (FilePathFilter = "srt"))
@@ -322,6 +343,9 @@ private:
 	void SetupMenu(APlayerController* PlayerController);
 	void ShowDemoMenu(APlayerController* PlayerController);
 	void HandleQuitKey();
+
+	/** Shows FillLight, spawning it the first time, while Lumen is off, and hides it while Lumen is on. */
+	void UpdateFillLight();
 	void HandleSignKey(FKey Key);
 	void HandleAvatarKey(FKey Key);
 	void PrintDebug(const FString& Message, const FLinearColor& Color, float Duration) const;
@@ -334,6 +358,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UISLDemoMenuWidget> DemoMenu;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ASkyLight> FillLight;
 
 	UPROPERTY(Transient)
 	TArray<FISLQueuedSign> SignQueue;

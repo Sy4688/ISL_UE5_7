@@ -8,14 +8,18 @@ The user is new to Unreal. Pick the Unreal approach yourself, explain it in plai
 
 ## Where we left off (session of 2026-10-29)
 
-**Done:** a packaged Windows demo app (see "Demo app" below).
-- New: `UISLDemoMenuWidget` + `WBP_DemoMenu`, and `AISLController` demo-menu hooks.
-- Config: Main as the game default map; packaging settings; DX12 SM6 only; ARKit Live Link listener off.
-- Verified:
-  - **Standalone `-game`:** Play signs the test sentences with the caption, Stop stops, Exit quits.
-  - **Packaged Shipping build:** starts in about 2 s, opens no ports. Play signs the cooked animations with the caption, Stop returns to rest, Exit quits.
-  - This PC has inbound allow rules for the packaged exe, from a firewall prompt on the earlier build that was accepted by accident. They're harmless now, since the app doesn't listen; removing them needs admin.
-- Not committed (ask first): the files above, plus `Content/Main.umap` (re-saved with `DemoMenuClass`) and `.gitignore` (`Packaged/`).
+**Done:** a packaged Windows demo app (see "Demo app" below), then low-end support on the user's request ("run on Intel UHD, DX11, smaller, smooth on low-end").
+- Commits on branch `demo-app` (`main` is still the initial commit):
+  - `82ec2dc` the sign queue work from 2026-10-28 plus the demo app;
+  - the next commit the low-end work.
+- Verified on the packaged Shipping build:
+  - `SignSaathi.exe` starts, the first-run benchmark picks Epic on this PC, and it opens no ports.
+  - At Low the fill light keeps the face lit. Play signs with the caption, Stop and Exit work, and Alt+Enter toggles fullscreen.
+  - `SignSaathi (DirectX 11).bat` renders correctly.
+  - A Development build's log confirmed `-dx11` and `-sm5` (a GPU without DX12 SM6) both run "RHI D3D11 with Feature Level SM5".
+- Not tried on real Intel UHD hardware: the benchmark's Low pick and the frame rate there are expected, not measured.
+- This PC has inbound firewall allow rules for the packaged exe, from a prompt on an earlier build that was accepted by accident. They're harmless now that the app doesn't listen; removing them needs admin.
+- A Development package does listen (Unreal's UDP messaging) and raises a firewall prompt; Shipping doesn't.
 
 ## Session of 2026-10-28
 
@@ -68,12 +72,12 @@ All game logic is C++ in `Source/ISL_UE5_7/`. On 2026-10-28 it was ported from B
 
 | C++ class | Blueprint shell | Role |
 |---|---|---|
-| `AISLController` | `BP_ISLController` (placed in Main) | Pixel Streaming JSON → sign queue (`QueueSign`; `PlaySign` interrupts); `MontageMap`; `DefaultMontage` fallback (`AM_lesson`); sign timing cache; `ExportSignDurations`; `PlaySubtitleFile` extension simulator; `SwitchAvatar` (spawn at old avatar's transform, apply `ABP_ISL`, destroy old); debug keys 1–4 queue signs and M/N swap avatars (`SignKeys`/`AvatarKeys`); optional menu setup (`bSetupMenuOnBeginPlay`, off); `DemoMenuClass` (`WBP_DemoMenu`), shown outside PIE unless `bShowDemoMenuInEditor` |
+| `AISLController` | `BP_ISLController` (placed in Main) | Pixel Streaming JSON → sign queue (`QueueSign`; `PlaySign` interrupts); `MontageMap`; `DefaultMontage` fallback (`AM_lesson`); sign timing cache; `ExportSignDurations`; `PlaySubtitleFile` extension simulator; `SwitchAvatar` (spawn at old avatar's transform, apply `ABP_ISL`, destroy old); debug keys 1–4 queue signs and M/N swap avatars (`SignKeys`/`AvatarKeys`); optional menu setup (`bSetupMenuOnBeginPlay`, off); `DemoMenuClass` (`WBP_DemoMenu`), shown outside PIE unless `bShowDemoMenuInEditor`; graphics quality (`Get/SetQualityLevel`, first-run benchmark) and the no-Lumen fill light (`UpdateFillLight`) |
 | `ISLSignTiming` (namespace + `FISLSignTiming`) | — | Samples `hand_l`/`hand_r` in component space over a montage's AnimSequence (never evaluate a montage directly: `AnimPoseExtensions` on a montage crashes the editor). Skips T-pose frames (both wrists ≥45 cm sideways) and finds MotionStart/SignStart/SignEnd/MotionEnd from wrist distance to the rest pose (`SigningSpaceFraction` 0.6). |
 | `ISLSubtitles` | — | C++ port of the extension's `parseSRT` and `speed-calculator.js` |
 | `ISLConsoleCommands.cpp` | — | `ISL.*` console commands (below) |
 | `UISLControlMenuWidget` | `WBP_ControlMenu` | Buttons (BindWidget names `Button_1..4`, `Button_Vivian`, `Button_Kioko`) → `OnSignRequested` / `OnAvatarRequested` |
-| `UISLDemoMenuWidget` | `WBP_DemoMenu` | The demo app's on-screen menu (see "Demo app" below). BindWidget `Button_Play` → `PlayTestSentences(DemoSpeed)`, `Button_Stop` → `StopSubtitleFile`; optional `Button_Exit`, `Text_Sign`, `Text_Sentence` (caption from `GetCurrentSignName` / `GetTestSubtitleText`). The caption texts' designer values are samples; they are overwritten every tick. |
+| `UISLDemoMenuWidget` | `WBP_DemoMenu` | The demo app's on-screen menu (see "Demo app" below). BindWidget `Button_Play` → `PlayTestSentences(DemoSpeed)`, `Button_Stop` → `StopSubtitleFile`; optional `Button_Exit`, `Button_Quality` with label `Text_Quality`, `Text_Sign`, `Text_Sentence` (caption from `GetCurrentSignName` / `GetTestSubtitleText`). The caption texts' designer values are samples; they are overwritten every tick. |
 | `AISLMenuContainer` | `BP_MenuContainer` (placed, Hidden in Game) | World-space menu; components come from the Blueprint; LMB → WidgetInteraction press/release |
 | `UISLAnimInstance` | `ABP_ISL` | Empty native base. The AnimGraph is Sequence Evaluator (`/Game/OldRetarget/greedy_Anim` at 3.16 s, a hands-down rest pose) → Slot `DefaultSlot` → **Inertialization** → Output. Montage inertial blends need that Inertialization node. |
 
@@ -135,24 +139,36 @@ All game logic is C++ in `Source/ISL_UE5_7/`. On 2026-10-28 it was ported from B
 A standalone Windows app for showing SignSaathi on other PCs without Unreal, YouTube or the extension. It opens Main fullscreen with `WBP_DemoMenu` on the left:
 - **Play demo** runs what `ISL.TestAnimations` runs (`PlayTestSentences(DemoSpeed)`, speed 1).
 - **Stop** ends it.
-- **Exit** or Esc quits. Alt+Enter should toggle windowed mode (not checked yet). `-windowed -ResX=1280 -ResY=720` opens it in a window.
+- **Quality** steps Low/Medium/High/Epic (`SetQualityLevel`, saved in the app's GameUserSettings).
+- **Exit** or Esc quits. Alt+Enter toggles fullscreen (checked). `-windowed -ResX=1280 -ResY=720` opens it in a window.
 - A "Now signing" caption shows the current sign and its sentence.
-- The 1–4 and M/N debug keys still work.
+- The 1-4 debug keys still work; M/N do nothing, since Kioko isn't packaged.
 
 The menu shows whenever the game isn't PIE (packaged, or `UnrealEditor.exe <uproject> -game`). It sets ignore-move/look on the player controller so the default pawn stays at PlayerStart framing the avatar. A packaged build used for Pixel Streaming would show it too; that has no switch yet.
 
-- **Package**, with the **editor closed**: editor plus cook ran out of RAM on this 32 GB PC. It writes `Packaged/Windows/` (gitignored).
-  `& "D:\UE_5.7\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun "-project=C:\Users\Admin\Documents\Unreal Projects\ISL_UE5_7\ISL_UE5_7.uproject" -noP4 -platform=Win64 -clientconfig=Shipping -build -nocompileeditor -cook -map=/Game/Main -stage -pak -iostore -compressed -prereqs -nodebuginfo -archive "-archivedirectory=C:\Users\Admin\Documents\Unreal Projects\ISL_UE5_7\Packaged" -utf8output -unattended`
-  - Full run with shaders cached: about 6.5 min.
-  - After a config-only change, swap `-build ... -cook` for `-skipcook`: about 11 s.
-  - Delete `Packaged/Windows` first; the archive step doesn't remove stale files.
-  - The result is 2.1 GB, 1.9 GB of it the content `.ucas`. To share it, zip `Packaged/Windows`; others run `ISL_UE5_7.exe`. If it won't start, they run `Engine/Extras/Redist/en-us/vc_redist.x64.exe` first.
-  - About 1.6 GB of RAM at runtime.
+- **Package** with `Tools\PackageDemo.ps1` (`-SkipCook` after a Config-only change, `-Zip` to also write `Packaged\SignSaathi-Windows.zip`), with the **editor closed**: editor plus cook ran out of RAM on this 32 GB PC.
+  - It runs BuildCookRun (Shipping, `-nodebuginfo`) into `Packaged/Windows/` (gitignored) after deleting the old one, since archive never removes stale files.
+  - It renames the launcher `ISL_UE5_7.exe` to `SignSaathi.exe` and adds `SignSaathi (DirectX 11).bat` (`-dx11`) and `README.txt`.
+  - Result: 0.62 GB, down from 2.12 GB before the low-end work; `SignSaathi-Windows.zip` is 453 MB. The 0.62 GB is the content `.ucas` (302 MB), the exe (180 MB), plugin DLLs (OpenCV 41 MB, DirectML/ONNX 32 MB) and the VC++ redist (24 MB).
+  - The first full run after enabling SM5 and RDO took 24 min, since every texture was re-encoded; later runs reuse the DDC. `-SkipCook` takes about 11 s.
+  - About 2 GB of RAM at runtime.
+  - Further trims, not done: disable unused plugins for the game target (Target.cs `DisablePlugins`), which would drop the OpenCV/NNE DLLs and part of the exe. Their dependents need checking: EngineWire pulls in MovieRenderPipeline, and WindowsEngine.ini sets `GameEngine=DisplayClusterGameEngine`, so nDisplay must stay.
+- **Low-end support (2026-10-29, user request: run on Intel UHD, smaller and smoother):**
+  - **DirectX 11 fallback.** D3D12 targets SM6 only and D3D11 targets SM5. When DX12 SM6 isn't available the RHI falls back to D3D11 SM5 by itself; `-dx11` forces it.
+  - **First-run benchmark.** `ShowDemoMenu` runs `UGameUserSettings::RunHardwareBenchmark` when `GetLastGPUBenchmarkResult() < 0`, i.e. on a fresh PC, and applies the result. Thresholds are the engine's `PerfIndexThresholds_*` (GPU index below 18 gives Low). This PC scores CPU 215, GPU 709, giving Epic.
+  - **Low quality** turns Lumen GI and reflections off (`r.Lumen.*.Allow=0`), renders at 50%, and sets `r.SkeletalMeshLODBias=2`, which also moves the MetaHuman hair to cards.
+  - **Fill light.** Without Lumen the shadowed side of the face went black, because Lumen's light there is bounced off the white studio. So `UpdateFillLight` spawns a movable SkyLight whenever Lumen is off: `SLS_CapturedScene` from the player pawn's position, `SkyDistanceThreshold` 1 so the whole studio is captured, lower hemisphere not black, intensity `FillLightIntensity` (1). It is hidden whenever Lumen runs, so PIE/Pixel Streaming and High/Epic look unchanged. It runs on BeginPlay and after `SetQualityLevel`.
+  - **Smaller package:**
+    - `Config/DefaultDeviceProfiles.ini` caps the Windows profile's texture LOD groups at 2048. The cooker drops the bigger mips; the MetaHumans' maps are 8K. The WindowsEditor profile is set back to 16384 so the editor keeps full textures.
+    - `bFinalUsesRDO=True` (Oodle rate-distortion texture encoding, cook only).
+    - Kraken level 7 (`PackageCompressionLevel_TestShipping=7`).
+    - `DirectoriesToNeverCook`: `/Game/MetaHumans/Kioko` (Kioko is also an editor-only actor in Main), plus engine plugin content nothing uses: `/HDRIBackdrop` (192 MB HDRI), `/NNEDenoiser`, `/VirtualScouting`, `/VirtualCamera`, `/OpenXR`. The cooker adds plugin content even with no referencers, so excluding it is the only way.
+  - `AvatarClasses` holds soft class references (`TSoftClassPtr`), loaded in `SwitchAvatar`. The cooker still follows soft references, hence the never-cook entry for Kioko.
+  - Turning on RDO made the editor and `-game` re-encode textures once (a few minutes, then cached in the DDC).
 - **No network ports.** `bEnableLiveLinkForFaceTracking=False` (in `DefaultEngine.ini`, project-wide) stops the ARKit face plugin listening on UDP 11111 for the iPhone Live Link Face app; that raised a Windows Firewall prompt on launch. To use Live Link Face, e.g. for non-manual features (backlog #5), launch the editor with `-EnableLiveLinkFaceTracking` or set it back to True.
-- **Packaging settings** (`DefaultGame.ini` ProjectPackagingSettings): Shipping, Main only, pak plus IoStore, compressed, prerequisites installer included. `DefaultEngine.ini` sets `GameDefaultMap=/Game/Main`. The window title is SignSaathi (`ProjectDisplayedTitle`). The exe keeps the target's name, `ISL_UE5_7.exe`.
-- **Graphics: DirectX 12 SM6 only.** SM5 was dropped for both D3D11 and D3D12 (user decision, 2026-10-29). It doubled cook shader work, and SM5-only GPUs can't run this MetaHuman, Lumen and ray tracing scene well anyway. Target PCs need a DX12 SM6 GPU.
-- **Shipping has no console, no on-screen PrintString and no log.** For a build with logs and the `ISL.*` console, package with `-clientconfig=Development`. The cook is shared, so add `-skipcook` if Shipping was just cooked.
-- **Only what Main references gets cooked:** both avatars (Vivian placed; Kioko placed and in `AvatarClasses`), every montage in `MontageMap` and their AnimSequences, and `ABP_ISL`. `ImportAnims` and the other unreferenced source anims stay out.
+- **Packaging settings** (`DefaultGame.ini` ProjectPackagingSettings): Shipping, Main only, pak plus IoStore, compressed, prerequisites installer included. `DefaultEngine.ini` sets `GameDefaultMap=/Game/Main`. The window title is SignSaathi (`ProjectDisplayedTitle`).
+- **Shipping has no console, no on-screen PrintString and no log.** For a build with logs and the `ISL.*` console, run BuildCookRun with `-clientconfig=Development`; the cook is shared, so `-skipcook` works after a Shipping cook.
+- **What gets cooked:** what Main references, i.e. Vivian, every montage in `MontageMap` and their AnimSequences, and `ABP_ISL`, minus the never-cook folders. `ImportAnims` and the other unreferenced source anims stay out.
 
 ## Baseline numbers (to measure improvements against)
 

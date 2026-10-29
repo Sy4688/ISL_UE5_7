@@ -12,7 +12,8 @@ class UTextBlock;
 
 /**
  * Native base of WBP_DemoMenu, the on-screen menu of the packaged SignSaathi demo app.
- * Play signs the controller's TestSentences (what ISL.TestAnimations does), Stop ends them, Exit quits.
+ * Play signs the controller's TestSentences (what ISL.TestAnimations does), Stop ends them, Quality steps through
+ * the graphics quality levels, Exit quits.
  * The layout stays in the Widget Blueprint, whose widgets must keep the names of the BindWidget properties below.
  */
 UCLASS(Abstract)
@@ -42,6 +43,14 @@ protected:
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UButton> Button_Exit;
 
+	/** Steps the graphics quality Low, Medium, High, Epic and round again. */
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UButton> Button_Quality;
+
+	/** Button_Quality's label: "Quality: Low" and so on, or "Quality: Auto" for the first-run benchmark's mix. */
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UTextBlock> Text_Quality;
+
 	/** The gloss sentence being signed, in capitals. */
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UTextBlock> Text_Sentence;
@@ -59,6 +68,9 @@ private:
 
 	UFUNCTION()
 	void HandleExitClicked();
+
+	UFUNCTION()
+	void HandleQualityClicked();
 
 	/** The sentence last shown, kept on screen while its final sign finishes after the subtitle ends. */
 	FString ShownSentence;

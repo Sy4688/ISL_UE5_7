@@ -13,9 +13,16 @@
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Components/InputComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "DataDrivenShaderPlatformInfo.h"
 #include "Dom/JsonObject.h"
+#include "Engine/Engine.h"
+#include "Engine/SkyLight.h"
 #include "Engine/World.h"
+#include "GameFramework/GameUserSettings.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Misc/FileHelper.h"
@@ -93,6 +100,7 @@ void AISLController::BeginPlay()
 	{
 		ShowDemoMenu(PlayerController);
 	}
+	UpdateFillLight();
 }
 
 #if WITH_EDITOR
@@ -206,10 +214,11 @@ float AISLController::GetSignDuration(const FString& SignName)
 
 AActor* AISLController::SwitchAvatar(FName AvatarName)
 {
-	const TSubclassOf<AActor>* AvatarClass = AvatarClasses.Find(AvatarName);
-	if (!AvatarClass || !*AvatarClass)
+	const TSoftClassPtr<AActor>* AvatarClassRef = AvatarClasses.Find(AvatarName);
+	UClass* AvatarClass = AvatarClassRef ? AvatarClassRef->LoadSynchronous() : nullptr;
+	if (!AvatarClass)
 	{
-		UE_LOG(LogISL, Warning, TEXT("%s: no avatar class registered as '%s'."), *GetName(), *AvatarName.ToString());
+		UE_LOG(LogISL, Warning, TEXT("%s: no avatar class registered as '%s', or this build does not include it."), *GetName(), *AvatarName.ToString());
 		return nullptr;
 	}
 
@@ -218,7 +227,7 @@ AActor* AISLController::SwitchAvatar(FName AvatarName)
 
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	AActor* NewAvatar = GetWorld()->SpawnActor<AActor>(*AvatarClass, SpawnTransform, SpawnParams);
+	AActor* NewAvatar = GetWorld()->SpawnActor<AActor>(AvatarClass, SpawnTransform, SpawnParams);
 	if (!NewAvatar)
 	{
 		return nullptr;
@@ -676,6 +685,17 @@ void AISLController::ShowDemoMenu(APlayerController* PlayerController)
 	DemoMenu->Controller = this;
 	DemoMenu->AddToViewport();
 
+	// The first time the app runs on a PC, benchmark its CPU and GPU and pick the graphics quality to match
+	// (Low on integrated graphics). The choice is saved, and the menu's Quality button changes it.
+	UGameUserSettings* Settings = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	if (Settings && Settings->GetLastGPUBenchmarkResult() < 0.f)
+	{
+		Settings->RunHardwareBenchmark();
+		Settings->ApplyHardwareBenchmarkResults();
+		UE_LOG(LogISL, Log, TEXT("%s: first run, benchmark CPU %.0f GPU %.0f, quality level %d."), *GetName(),
+			Settings->GetLastCPUBenchmarkResult(), Settings->GetLastGPUBenchmarkResult(), Settings->GetOverallScalabilityLevel());
+	}
+
 	// The level's default pawn flies and turns with the keys and mouse; keep it framing the avatar.
 	PlayerController->SetIgnoreMoveInput(true);
 	PlayerController->SetIgnoreLookInput(true);
@@ -689,6 +709,54 @@ void AISLController::ShowDemoMenu(APlayerController* PlayerController)
 void AISLController::HandleQuitKey()
 {
 	UKismetSystemLibrary::QuitGame(this, UGameplayStatics::GetPlayerController(this, 0), EQuitPreference::Quit, false);
+}
+
+int32 AISLController::GetQualityLevel() const
+{
+	const UGameUserSettings* Settings = GEngine ? GEngine->GetGameUserSettings() : nullptr;
+	return Settings ? Settings->GetOverallScalabilityLevel() : -1;
+}
+
+void AISLController::SetQualityLevel(int32 Level)
+{
+	if (UGameUserSettings* Settings = GEngine ? GEngine->GetGameUserSettings() : nullptr)
+	{
+		Settings->SetOverallScalabilityLevel(FMath::Clamp(Level, 0, 3));
+		// Not ApplySettings, which would also re-apply the saved window mode and resolution.
+		Settings->ApplyNonResolutionSettings();
+		Settings->SaveSettings();
+	}
+	UpdateFillLight();
+}
+
+void AISLController::UpdateFillLight()
+{
+	static const IConsoleVariable* GIMethod = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DynamicGlobalIlluminationMethod"));
+	static const IConsoleVariable* LumenAllowed = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.DiffuseIndirect.Allow"));
+	const bool bLumen = GIMethod && GIMethod->GetInt() == 1 && LumenAllowed && LumenAllowed->GetInt() != 0
+		&& FDataDrivenShaderPlatformInfo::GetSupportsLumenGI(GMaxRHIShaderPlatform);
+	const bool bShowFill = !bLumen && FillLightIntensity > 0.f;
+
+	if (bShowFill && !FillLight)
+	{
+		// Lumen's light on the face is bounced off the white studio around it, so capture the whole studio
+		// (a 1 cm sky distance makes every surface count as sky), floor included, from where the camera stands.
+		const APawn* Viewer = UGameplayStatics::GetPlayerPawn(this, 0);
+		const FTransform CaptureTransform(Viewer ? Viewer->GetActorLocation() : GetActorLocation());
+		FillLight = GetWorld()->SpawnActorDeferred<ASkyLight>(ASkyLight::StaticClass(), CaptureTransform);
+		USkyLightComponent* Light = FillLight->GetLightComponent();
+		Light->SetMobility(EComponentMobility::Movable);
+		Light->SourceType = SLS_CapturedScene;
+		Light->SkyDistanceThreshold = 1.f;
+		Light->bLowerHemisphereIsBlack = false;
+		Light->Intensity = FillLightIntensity;
+		FillLight->FinishSpawning(CaptureTransform);
+		Light->RecaptureSky();
+	}
+	if (FillLight)
+	{
+		FillLight->GetLightComponent()->SetVisibility(bShowFill);
+	}
 }
 
 void AISLController::HandleSignKey(FKey Key)
