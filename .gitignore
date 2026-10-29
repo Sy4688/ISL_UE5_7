@@ -26,3 +26,9 @@ Samples/PixelStreaming/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Packaged demo app (UAT -archivedirectory)
+Packaged/
+
+# Cook file-open-order logs (BuildCookRun -fileopenlog)
+Build/**/FileOpenOrder/

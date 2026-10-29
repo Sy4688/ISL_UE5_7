@@ -1,0 +1,211 @@
+# SignSaathi: Unreal Engine avatar (ISL_UE5_7)
+
+SignSaathi interprets YouTube videos into Indian Sign Language (ISL) in real time. A MetaHuman avatar in this Unreal project signs each word. Pixel Streaming streams it into a Chrome extension that sits beside the YouTube player. It is Paul Andrew S and Tarun R's final-year project at SSN College of Engineering (guide: Dr. B. Prabavathy). The goal now is to keep improving it.
+
+Everything outside this Unreal project lives in `D:\SignSaathi` (map at the bottom). The most complete written description is `D:\SignSaathi\Documents\12-51pm-Project_Thesis.pdf` (Phase II report, April 2026).
+
+The user is new to Unreal. Pick the Unreal approach yourself, explain it in plain terms, and offer tips on what the engine can do.
+
+## Where we left off (session of 2026-10-29)
+
+**Done:** a packaged Windows demo app (see "Demo app" below).
+- New: `UISLDemoMenuWidget` + `WBP_DemoMenu`, and `AISLController` demo-menu hooks.
+- Config: Main as the game default map; packaging settings; DX12 SM6 only; ARKit Live Link listener off.
+- Verified:
+  - **Standalone `-game`:** Play signs the test sentences with the caption, Stop stops, Exit quits.
+  - **Packaged Shipping build:** starts in about 2 s, opens no ports. Play signs the cooked animations with the caption, Stop returns to rest, Exit quits.
+  - This PC has inbound allow rules for the packaged exe, from a firewall prompt on the earlier build that was accepted by accident. They're harmless now, since the app doesn't listen; removing them needs admin.
+- Not committed (ask first): the files above, plus `Content/Main.umap` (re-saved with `DemoMenuClass`) and `.gitignore` (`Packaged/`).
+
+## Session of 2026-10-28
+
+**Done and verified in PIE:**
+- Fixed the "hand waving, sign never plays" bug and replaced play-on-arrival with a sign queue: trimming, inertial blending, catch-up, and a rest pose in `ABP_ISL`. Details are under "Sign queue and blending" below.
+- Found and handled the T-pose first frame and the 106 frozen montages.
+- Added the `ISL.*` test commands, including `ISL.TestAnimations`, the demo the user wants to show their professor.
+- Exported trimmed durations to the extension.
+- Extension: sends `{action:'stop'}` on pause or seek.
+- The last full editor build includes all of this. Nothing in the queue or blending is tuned beyond the defaults.
+
+**Not committed.** The user hasn't asked for commits; ask before committing.
+- This repo: `ISLController.{h,cpp}`, new `ISLSignTiming.*`, `ISLSubtitles.*`, `ISLConsoleCommands.cpp`, `Content/ABP_ISL.uasset`, and this file (untracked).
+- `D:\SignSaathi\isl-extension` (its own git repo): `content.js` (`postToUnreal`, `onStop`), `gloss-player.js` (`onStop` option) and the regenerated `animation_durations.json`. The old file is in that repo's HEAD. `content.js` also carried the user's own uncommitted edits from before.
+
+**Waiting on the user:**
+1. Keep `AM_lesson` as the fallback for unknown and frozen words, or clear `DefaultMontage` to skip them? Skipping cuts the average lag from 2.77 s to 0.22 s on the test video.
+2. Repoint the 15 frozen montages that have a working `/Game/NewRetarget/<word>_Anim` copy? This was offered but not done. The montage segment reference isn't exposed to Python, so it needs a C++ editor helper (`FAnimSegment::SetAnimReference`) or manual editing in the montage editor.
+
+**Suggested next steps, in order:**
+1. The two decisions above.
+2. Re-import the 91 trackless sources from `D:\SignSaathi\Code\FBX Files`, retarget with `RTG_MetaHuman_f_med_nrw`, then **Rebuild Montage Map** and **Export Sign Durations**. First find out why their imports had no tracks; the bone names may not match `action_Skeleton`/`after_Skeleton`.
+3. Test through a real Pixel Streaming session with the extension (backlog #8).
+4. Then continue with the backlog below.
+- An anim audit from this session (sequence → moving-track count, montage → sequence) is in `Saved/isl_anim_audit.json` (gitignored, may be stale).
+
+## End-to-end pipeline
+
+1. **Sign animations (offline).** ISLRTC dictionary sign video → DeepMotion AI markerless mocap → FBX → Blender cleanup (lower-body bones deleted, T-pose and blank frames trimmed) → imported into `/Game/ImportAnims` and `/Game/Anims/Video1` → IK-retargeted to the MetaHuman with `RTG_MetaHuman_f_med_nrw` (`/Game/Retarget`, `/Game/NewRetarget`; `/Game/OldRetarget` is an earlier pass) → montage `/Game/Montages/AM_<word>` (245 of them). Source FBXs: `D:\SignSaathi\Code\FBX Files` (381).
+   - Most retargeted clips still start with one T-pose frame. The runtime skips it.
+   - **106 of 245 montages never move:** their clip is the T-pose throughout. The runtime treats them as unknown signs, and `ISL.Signs` flags them.
+     - 15 of them (after, example, he, more, negative, next, sentence, some, that, they, verb, very, video, watch, you) have a moving copy in `/Game/NewRetarget/<word>_Anim` that the montage doesn't use.
+     - The other 91 come from source imports with no bone tracks at all. Those need re-importing from the FBXs.
+2. **Gloss:** hand-made gloss SRTs in `isl-extension/subs/`. The thesis's transcript → spaCy → T5 gloss model is **scrapped** (user decision, 2026-10-28). Don't build or propose model/NLP work. The interpreter-glossed training data is still in `D:\SignSaathi\Dataset\SRT Files` / `CSV Files`.
+3. **Timing.** `isl-extension/speed-calculator.js` (thesis Algorithm 1) works per subtitle block. Speed = (sum of sign durations − (n−1)·blend) / available time, clamped to [1, 3]; blend = 0.25 s. Durations come from `isl-extension/animation_durations.json`, written by BP_ISLController → **Export Sign Durations**.
+   - The durations are the trimmed SignStart→SignEnd times, averaging 2.37 s versus 4.35 s for whole montages.
+   - Frozen montages are left out of the file, so the extension times them as unknown words (1 s).
+   - `ISLSubtitles.cpp` is a C++ port of this algorithm and `parseSRT`. Keep the two in step.
+4. **Runtime.**
+   - `isl-extension/content.js` maps a YouTube video ID to `subs/<file>.srt` (`VIDEO_MAP`; only `M9PjXi32y8I` → `video1.srt`, the 193.87 s "Subject Pronouns - Extra Grammar Review" test video).
+   - It computes speeds and schedules each sign with `setTimeout` (`gloss-player.js`).
+   - It posts `{type:'ue_command', command:{animation, speed}}` into the Pixel Streaming iframe, plus `command:{action:'stop'}` on video pause or seek (`postToUnreal`).
+   - A forwarder **patched into the engine install** at `D:\UE_5.7\Engine\Plugins\Media\PixelStreaming\Resources\WebServers\SignallingWebServer\www\player.js` (same patch in the PixelStreaming2 copy) calls `pixelStreaming.emitUIInteraction(command)`.
+   - On the Unreal side, `UPixelStreamingInput::OnInputEvent` → `AISLController::OnMessageReceived` **queues** the sign (see below).
+   - Hosting: PIE plus the local signalling server; remote viewers go through a Cloudflare tunnel with TURN servers.
+
+## This Unreal project
+
+All game logic is C++ in `Source/ISL_UE5_7/`. On 2026-10-28 it was ported from Blueprints, and the Blueprints were reparented and emptied. They only hold layout, components and asset references. The Main level Blueprint is empty.
+
+| C++ class | Blueprint shell | Role |
+|---|---|---|
+| `AISLController` | `BP_ISLController` (placed in Main) | Pixel Streaming JSON → sign queue (`QueueSign`; `PlaySign` interrupts); `MontageMap`; `DefaultMontage` fallback (`AM_lesson`); sign timing cache; `ExportSignDurations`; `PlaySubtitleFile` extension simulator; `SwitchAvatar` (spawn at old avatar's transform, apply `ABP_ISL`, destroy old); debug keys 1–4 queue signs and M/N swap avatars (`SignKeys`/`AvatarKeys`); optional menu setup (`bSetupMenuOnBeginPlay`, off); `DemoMenuClass` (`WBP_DemoMenu`), shown outside PIE unless `bShowDemoMenuInEditor` |
+| `ISLSignTiming` (namespace + `FISLSignTiming`) | — | Samples `hand_l`/`hand_r` in component space over a montage's AnimSequence (never evaluate a montage directly: `AnimPoseExtensions` on a montage crashes the editor). Skips T-pose frames (both wrists ≥45 cm sideways) and finds MotionStart/SignStart/SignEnd/MotionEnd from wrist distance to the rest pose (`SigningSpaceFraction` 0.6). |
+| `ISLSubtitles` | — | C++ port of the extension's `parseSRT` and `speed-calculator.js` |
+| `ISLConsoleCommands.cpp` | — | `ISL.*` console commands (below) |
+| `UISLControlMenuWidget` | `WBP_ControlMenu` | Buttons (BindWidget names `Button_1..4`, `Button_Vivian`, `Button_Kioko`) → `OnSignRequested` / `OnAvatarRequested` |
+| `UISLDemoMenuWidget` | `WBP_DemoMenu` | The demo app's on-screen menu (see "Demo app" below). BindWidget `Button_Play` → `PlayTestSentences(DemoSpeed)`, `Button_Stop` → `StopSubtitleFile`; optional `Button_Exit`, `Text_Sign`, `Text_Sentence` (caption from `GetCurrentSignName` / `GetTestSubtitleText`). The caption texts' designer values are samples; they are overwritten every tick. |
+| `AISLMenuContainer` | `BP_MenuContainer` (placed, Hidden in Game) | World-space menu; components come from the Blueprint; LMB → WidgetInteraction press/release |
+| `UISLAnimInstance` | `ABP_ISL` | Empty native base. The AnimGraph is Sequence Evaluator (`/Game/OldRetarget/greedy_Anim` at 3.16 s, a hands-down rest pose) → Slot `DefaultSlot` → **Inertialization** → Output. Montage inertial blends need that Inertialization node. |
+
+- **Message protocol:**
+  - `{"animation": "<sign>", "speed": <rate>}` queues a sign; `{"action": "stop"}` empties the queue.
+  - The descriptor arrives with escaped quotes; the controller strips backslashes before parsing.
+  - Lookup ignores case. An unknown or frozen sign plays `DefaultMontage`, or is skipped if that is cleared. A missing or ≤0 speed plays at 1.
+  - `start_time` is in the thesis but the extension never sends it.
+- **Sign queue and blending:**
+  - Signs play back to back.
+  - From rest, a sign starts at MotionStart and blends in over `RestBlendTime` (0.4 s).
+  - A sign that follows another starts at SignStart, skipping the lift.
+  - The next sign takes over `BlendTime` (0.25 s, the extension's BLEND_TIME) before the current one's SignEnd, using inertialization (`BlendMode`).
+  - Each sign plays with auto blend-out disabled. When the queue empties it finishes its drop to rest and holds the last frame.
+  - Each sign still waiting speeds the starting one up by `CatchUpPerQueuedSign` (0.1), capped at `MaxPlayRate` (3). `MaxQueuedSigns` (0 = off) drops the oldest.
+  - The old behaviour, `Montage_Play` with `bStopAllMontages=false`, stacked every sign in the slot. Together with the 0.75 s montage blend times and the T-pose frame, that was the "hand waving" bug.
+- **Montage keys:** asset name minus `AM_`, e.g. `AM_hello` → `hello`. After adding montages:
+  1. BP_ISLController → Class Defaults → **Rebuild Montage Map** → save.
+  2. **Export Sign Durations**, so the extension's timing matches.
+  3. `pipeline_tools/extra_tools/export_durations.py` is superseded.
+- **Avatars:** `BP_Vivian` (default, placed) and `BP_Kioko` (in `/Game/MetaHumans`). Montages play on the avatar's first `SkeletalMeshComponent`, which is `Body`.
+- `EUW_FillMontageMap` is obsolete (replaced by RebuildMontageMap) and can be deleted.
+- Pre-port Blueprint backups and a text dump of the original graphs are in `_BlueprintBackup_2026-10-28/`.
+
+## Build, run, test
+
+- Engine: UE 5.7 at `D:\UE_5.7`.
+- Build: `& "D:\UE_5.7\Engine\Build\BatchFiles\Build.bat" ISL_UE5_7Editor Win64 Development "-Project=C:\Users\Admin\Documents\Unreal Projects\ISL_UE5_7\ISL_UE5_7.uproject" -WaitMutex`
+- New or changed `UCLASS`/`UPROPERTY` layouts need the editor closed, because Live Coding blocks UBT.
+  1. Check for unsaved packages.
+  2. Close the editor with the unreal MCP `control_editor.restart_editor` (`relaunch:false`).
+  3. Build.
+  4. Relaunch: `Start-Process D:\UE_5.7\Engine\Binaries\Win64\UnrealEditor.exe` with the `.uproject` path.
+  5. Wait for `Total Editor Startup Time` in `Saved\Logs\ISL_UE5_7.log`.
+- The game target (`ISL_UE5_7`) can build with the editor open. It copies Pixel Streaming web servers into `Samples/PixelStreaming` (gitignored).
+- Assets and Blueprints are edited through the unreal MCP server (EngineWire plugin). For anything it lacks, use `system_control.execute_python`; for example, reparent with `unreal.BlueprintEditorLibrary.reparent_blueprint`.
+  - Each consent nonce from `describe` is single-use, so describe again before every consent-gated execute. Don't run describe and execute in parallel.
+  - Anim graph nodes: create them with `blueprint.edit_graph` (`nodeType` `AnimGraphNode_*`) and set assets with `animation_physics.configure_anim_graph_node`. An exposed pin such as a Sequence Evaluator's `ExplicitTime` needs `set_pin_default_value`; setting the node property alone isn't enough.
+  - Python reading sequences: `unreal.AnimationLibrary.get_bone_poses_for_frame` is safe on AnimSequences. Never evaluate an AnimMontage with `AnimPoseExtensions`: it hits `check(false)` and crashes the editor.
+  - A Python loop over hundreds of sequences can take minutes while the editor compresses animations, and the MCP call goes to the background.
+- Runtime test in PIE, with no extension or YouTube needed. Open the console with the backtick key, or use MCP `control_editor.console_command`:
+  - `ISL.Sign i am a teacher`: queue words. `word:2` sets a rate.
+  - `ISL.Message {"animation":"hello","speed":2}`: the raw extension message.
+  - `ISL.Srt [file] [startSeconds]`: simulates the extension on `TestSubtitleFile` (`video1.srt`) and prints average and max queue wait at the end. `slomo 3` speeds it up, and the stats are in game time.
+  - `ISL.TestAnimations [speed]`: the demo. It signs the controller's `TestSentences` through the same path as `ISL.Srt`: each sentence becomes a subtitle block timed for `speed`, with `TestSentencePause` (1.5 s) rest between them.
+    - The defaults use only moving signs: "hello i teacher", "we learn english grammar", "i want learn pronoun", "listen teacher repeat", "remember this lesson thank".
+    - Edit them on BP_ISLController → ISL|Test.
+  - `ISL.Stop`.
+  - `ISL.Set <Property>[.<Member>] [value]`: live tuning, e.g. `ISL.Set bTrimSigns False`. The engine's `set` command is blocked in the editor.
+  - `ISL.Timing <sign>`: wrist samples and cut points.
+  - `ISL.Signs [prefix]`: durations, flagging frozen montages.
+  - Each sign start is logged as `LogISL: ... sign 'x' start-end s of AM_x at xN ..., waited N s`.
+  - Python in the MCP only runs in edit mode, not PIE. `CallInEditor` functions are reached with `actor.call_method('ExportSignDurations')`.
+- Live Coding (`LiveCoding.Compile` console command, with PIE stopped) handles .cpp-only changes without restarting the editor.
+- Git: repo on `main`. `.uasset`/`.umap`/`.dna` and media go through Git LFS (about 3.7 GB, more than GitHub's free LFS quota). There is no remote yet.
+
+## Demo app (packaged build, added 2026-10-29)
+
+A standalone Windows app for showing SignSaathi on other PCs without Unreal, YouTube or the extension. It opens Main fullscreen with `WBP_DemoMenu` on the left:
+- **Play demo** runs what `ISL.TestAnimations` runs (`PlayTestSentences(DemoSpeed)`, speed 1).
+- **Stop** ends it.
+- **Exit** or Esc quits. Alt+Enter should toggle windowed mode (not checked yet). `-windowed -ResX=1280 -ResY=720` opens it in a window.
+- A "Now signing" caption shows the current sign and its sentence.
+- The 1–4 and M/N debug keys still work.
+
+The menu shows whenever the game isn't PIE (packaged, or `UnrealEditor.exe <uproject> -game`). It sets ignore-move/look on the player controller so the default pawn stays at PlayerStart framing the avatar. A packaged build used for Pixel Streaming would show it too; that has no switch yet.
+
+- **Package**, with the **editor closed**: editor plus cook ran out of RAM on this 32 GB PC. It writes `Packaged/Windows/` (gitignored).
+  `& "D:\UE_5.7\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun "-project=C:\Users\Admin\Documents\Unreal Projects\ISL_UE5_7\ISL_UE5_7.uproject" -noP4 -platform=Win64 -clientconfig=Shipping -build -nocompileeditor -cook -map=/Game/Main -stage -pak -iostore -compressed -prereqs -nodebuginfo -archive "-archivedirectory=C:\Users\Admin\Documents\Unreal Projects\ISL_UE5_7\Packaged" -utf8output -unattended`
+  - Full run with shaders cached: about 6.5 min.
+  - After a config-only change, swap `-build ... -cook` for `-skipcook`: about 11 s.
+  - Delete `Packaged/Windows` first; the archive step doesn't remove stale files.
+  - The result is 2.1 GB, 1.9 GB of it the content `.ucas`. To share it, zip `Packaged/Windows`; others run `ISL_UE5_7.exe`. If it won't start, they run `Engine/Extras/Redist/en-us/vc_redist.x64.exe` first.
+  - About 1.6 GB of RAM at runtime.
+- **No network ports.** `bEnableLiveLinkForFaceTracking=False` (in `DefaultEngine.ini`, project-wide) stops the ARKit face plugin listening on UDP 11111 for the iPhone Live Link Face app; that raised a Windows Firewall prompt on launch. To use Live Link Face, e.g. for non-manual features (backlog #5), launch the editor with `-EnableLiveLinkFaceTracking` or set it back to True.
+- **Packaging settings** (`DefaultGame.ini` ProjectPackagingSettings): Shipping, Main only, pak plus IoStore, compressed, prerequisites installer included. `DefaultEngine.ini` sets `GameDefaultMap=/Game/Main`. The window title is SignSaathi (`ProjectDisplayedTitle`). The exe keeps the target's name, `ISL_UE5_7.exe`.
+- **Graphics: DirectX 12 SM6 only.** SM5 was dropped for both D3D11 and D3D12 (user decision, 2026-10-29). It doubled cook shader work, and SM5-only GPUs can't run this MetaHuman, Lumen and ray tracing scene well anyway. Target PCs need a DX12 SM6 GPU.
+- **Shipping has no console, no on-screen PrintString and no log.** For a build with logs and the `ISL.*` console, package with `-clientconfig=Development`. The cook is shared, so add `-skipcook` if Shipping was just cooked.
+- **Only what Main references gets cooked:** both avatars (Vivian placed; Kioko placed and in `AvatarClasses`), every montage in `MontageMap` and their AnimSequences, and `ABP_ISL`. `ImportAnims` and the other unreferenced source anims stay out.
+
+## Baseline numbers (to measure improvements against)
+
+- **Pose accuracy vs ISLRTC reference** (MediaPipe landmarks, hands weighted 3×; scripts in `D:\SignSaathi\Code\Landmark Comparision`), across 47 signs of the test video:
+  - Average derived accuracy 80.39%, MSE 0.686, DTW-MJE 0.338.
+  - Weakest signs: `switch` 17.5%, `it` 27.6%, `that` 47.8%.
+- **Interpreter review of 152 animations:** 46.7% correct, 11.8% partially correct, 41.5% incorrect.
+- **Recognition quiz** (`D:\SignSaathi\PPT\quiz results.txt`): 38 of 73 correct, 9 similar, 26 wrong.
+- **Latency on the 364-word test video:**
+  - Thesis analysis: average incremental lag 0.15 s, average latency 4.73 s, maximum 10.33 s, end gap 1.37 s.
+  - Later poster analysis: average cumulative start lag 31.66 s, maximum 53.81 s.
+  - **Runtime queue, measured with `ISL.Srt` on 2026-10-28** (queue wait = how long a sign waits after the extension sends it):
+    - Whole motions: average 33.0 s, max 70.6 s.
+    - Trimmed with the `AM_lesson` fallback: average 2.77 s, max 10.9 s.
+    - Trimmed, skipping unknown and frozen signs (209 signs): average 0.22 s, max 1.47 s.
+- **Test-video vocabulary:** 364 words. 209 have a moving montage, 85 a frozen one, 70 none.
+
+## Known issues and improvement backlog
+
+1. **Frozen and missing signs dominate.** On the test video, 155 of 364 words sign `AM_lesson`, and those cause nearly all the remaining lag.
+   - Repoint the 15 montages that have NewRetarget copies.
+   - Re-import and retarget the 91 whose source has no tracks.
+   - Decide between skipping and `AM_lesson` for the rest. A fingerspelling fallback needs a full alphabet; only `a`, `i`, `m`, `s` exist.
+2. **Signing speed is still high:** the extension averages 2.47× with trimmed durations, because the subtitles are dense.
+3. **`speed-calculator.js` reports `fits` as always true:** it compares the already-clamped speed to the max. `analyze-adjusted-latency.js` uses a 0.5 s blend while everything else uses 0.25 s.
+4. **Vocabulary gaps:** 74 of 292 subtitle words are missing from ISLRTC (`D:\SignSaathi\Code\comparison_results*.txt`), and 41.5% of animations were judged incorrect. That figure likely includes the frozen montages.
+5. **Non-manual features** (facial expressions, mouthing) aren't animated yet. The thesis and poster list this as future work, along with better gloss for complex grammar.
+6. **The Pixel Streaming bridge lives in the engine install, not in git**, so an engine update or reinstall loses it. Move it into a project-owned frontend.
+7. **Extension cleanup:**
+   - `VIDEO_MAP` is hard-coded.
+   - The popup's `avatarUrl`/`animationUrls` fields are unused.
+   - `gloss-player.js`'s default trigger sends an unused `isl_animation_command` message type.
+   - The content script runs on `<all_urls>`.
+8. **Unverified:** live descriptor quoting through a real stream. The escaped-quote form parses in `ISL.Message`. If every sign falls back to `AM_lesson` live, check for leftover outer quotes in the descriptor.
+9. **Old plugin version:** the project uses Pixel Streaming v1 (`UPixelStreamingInput`). v2's component isn't exported for C++.
+
+## `D:\SignSaathi` map (separate git repo, origin github.com/PaulAndrew7/fyp; its working tree has diverged from its commits)
+
+- `isl-extension/`: **its own git repo**, untracked by the `D:\SignSaathi` repo.
+  - Chrome MV3 extension: `content.js`, `gloss-player.js`, `speed-calculator.js`, popup, `subs/`.
+  - `pipeline_tools/`: node `srt-to-gloss.js` → `calculate-speeds.js` → `analyze-adjusted-latency.js`, run via `run_pipeline.ps1`.
+  - `pipeline_tools/extra_tools/`: UE Python `populate_montage_map.py` and `export_durations.py`.
+- `Code/`:
+  - `FBX Files/`
+  - ISLRTC lists: 15,461 filenames, 10,598 unique words.
+  - Vocabulary-gap scripts.
+  - `Landmark Comparision/`: evaluation scripts `process_landmarks.py`, `calculate_mse.py`, `calculate_dtw_mje.py`, plus human and avatar videos.
+  - `GDrive_Downloader/`: ISLRTC Drive downloader.
+  - `venv/`
+- `Dataset/`:
+  - `ISL Interpreter Videos/` (52, 4.1 GB), `Avatar Videos/` (182), `Videos/` (12).
+  - `SRT Files/` and `CSV Files/` (24 each).
+  - `Video Links.txt`: YouTube IDs of the 24 lessons.
+- `Documents/`: thesis (Phase II), Phase I report, research paper (pdf/docx), patent application draft (Jan 2026), SSN Innovation Day 2026 poster.
+- `PPT/`: demo videos, review decks, `vijay script/quiz-app` (React recognition quiz).
+- `Images/`: report figures and architecture diagrams.
