@@ -6,7 +6,67 @@ Everything outside this Unreal project lives in `D:\SignSaathi` (map at the bott
 
 The user is new to Unreal. Pick the Unreal approach yourself, explain it in plain terms, and offer tips on what the engine can do.
 
-## Where we left off (session of 2026-10-29)
+## Where we left off (session of 2026-10-30)
+
+**Done:** a Rokoko capture of Video 7 retargeted to Vivian as one take, a studio set in Main, and a pipeline for future takes. Committed on `demo-app`. `Tools/PackageDemo.ps1` holds the user's own uncommitted edit, left out on purpose.
+- **Source:** `Video7_ue5.fbx` (part 1, 272.1 s) and `Video7_PART2_ue5.fbx` (part 2, 51.65 s) from Rokoko Studio.
+  - UE5-mannequin skeleton, 60 fps: body, fingers and 52 ARKit face curves.
+  - "Video7" is **"Learn Subject Pronouns + Not" (`aN1dAHdHsLg`)**, index 7 in the YouTube playlist. The user names takes by playlist index, which is one more than the Dataset numbering: it is line 6 of `Video Links.txt`, `Dataset/SRT Files/06 - ….srt`, and `Dataset/Videos/… [aN1dAHdHsLg].mp4` (316.8 s).
+  - The interpreter stopped mid-take, so part 2 re-signs some of part 1's end.
+- **Pipeline for new takes: `Content/Python/rokoko_take.py`** (editor Python; Unreal puts `Content/Python` on the path at startup).
+  - Run it from the editor console: `py rokoko_take.py Video8`. It finds `Video8_ue5.fbx`, `Video8_PART2_ue5.fbx`, … in Downloads. Explicit FBX paths, `--dir`, `--blend` and `--replace` also work. Without `--replace` it refuses to touch an existing take.
+  - From Python (MCP `execute_python`): `import rokoko_take; rokoko_take.run('Video8')`.
+  - It runs import → per-take rig and retargeter → retarget → `fix_root` → sequence, saves everything and opens the take in Sequencer. Main must be the open level.
+  - Video 7 was rebuilt with it on 2026-10-30 (124 s), giving the same results as the hand-made version.
+  - `rokoko_take.render('Video8', start_s, end_s)` queues Movie Render Queue (PIE executor): 1920x1080 PNG, 8 temporal samples. It then encodes `<take>.mp4` with `C:\ffmpeg\ffmpeg.exe` in the background, in `Saved/MovieRenders/<take>/`.
+  - `IKRetargetBatchOperation.duplicate_and_retarget` writes to `/Game` first and logs "ACL compressed curve data is missing or corrupted" for those temporary copies. That's harmless: the pipeline moves them and compression rebuilds.
+  - **Lesson sync:** `--lesson <YouTube ID>` (or `add_lesson(take, id)`, `--resync` for an existing take) works as follows:
+    - It finds the lesson in `D:\SignSaathi\Dataset`, imports its audio as `/Game/Rokoko/<Take>/Lesson/SW_<Take>_Lesson` (via ffmpeg), and adds an audio track plus one Sequencer marker per subtitle line.
+    - It puts the take on the lesson's clock. Part 1 is placed where arm and mouth activity best correlates with the speech envelope (10 Hz).
+    - Each later part is placed by matching its opening against the previous part's arm speed if that match is distinct (r ≥ 0.3, 0.1 clear of the next); otherwise by speech, searching 90 s before the previous part's end.
+    - It switches parts in the first half of the overlap, where arm poses are closest and arms slowest, with a 0.5 s crossfade.
+    - These are estimates.
+  - **Video 7 sync result:** part 1 starts at −2.9 s (r 0.30, its first 2.9 s trimmed). Part 2 starts at 243.9 s (speech r 0.28; part-to-part and hand-path matches weren't distinct, and an offline estimate gave 240 s, so it may be off by about 4 s). The switch is at 247.3 s, and the take ends at 295.55 s on a 316.75 s timeline.
+  - **Don't delete an LS asset Sequencer has had open.** From the editor console `py`, `ForceDeleteObject failed … potentially corrupt` happened, and the in-memory copy needed `EditorLoadingAndSavingUtils.reload_packages`. The pipeline empties and refills `LS_<Take>_Take` instead (`_empty_sequence`).
+  - `add_marked_frame` and `LevelSequenceEditorBlueprintLibrary.set_current_time` are deprecated in 5.7 but still work.
+- **Assets** (validated with Data Validation):
+  - `/Game/Rokoko/<Take>/Source`: `SK_Rokoko_<Take>` (and its skeleton) and the raw `A_<Take>_PartN_Rokoko` (legacy FBX importer, length `FBXALIT_ANIMATED_KEY`).
+  - `/Game/Rokoko/<Take>/Rig`: `IK_Rokoko_<Take>` and `RTG_<Take>_to_Vivian` (default ops, target auto-aligned to Rokoko's T-pose). Each take gets its own, in case actors' proportions differ.
+  - `/Game/Rokoko/Rig/IK_Vivian`: the shared target rig (auto-generated, 28 chains matching Rokoko's, including fingers).
+  - `/Game/Rokoko/<Take>/A_<Take>_PartN`: retargeted to `metahuman_base_skel`.
+- **Root fix after retargeting:** the root track's translation is zeroed and its yaw is set so the median facing points at the camera.
+  - The translation held her spot in the capture volume, about 1.3 m off centre.
+  - She faced about −68°.
+  - Re-running the retarget by hand undoes both fixes; `rokoko_take.fix_root(anim)` redoes them and is safe to repeat.
+- **Face:** the ARKit curves survive the retarget (Remap Curves op) and drive the face with no extra setup. `Face_AnimBP` copies curves from Body into `mh_arkit_mapping_pose`. Blink, smile and brow frames were checked against the FBX data.
+- **`/Game/Rokoko/Video7/LS_Video7_Take`** (60 fps, 316.75 s, lesson-synced as above):
+  - Body track with both parts on one row, so their overlap is an automatic crossfade.
+  - Lesson audio, subtitle markers, and a camera cut to `StudioCam`. Sections restore state.
+  - To edit, drag or trim the sections; the overlap becomes the blend.
+  - Part 1's last ~5 s show her turning away (the stop). Part 2's first ~2 s are still.
+  - A Movie Render Queue test (1920x1080, 8 temporal samples) looks clean.
+- **Studio set in Main**, replacing the template sun, sky, fog, grid floor and white plane:
+  - `Cyclorama`: `/Game/Studio/Meshes/SM_StudioCyc` (GeometryScript sweep, 24 m wide, 2.5 m cove, wall 380 cm behind her) with dark slate `MI_StudioCyc`. `M_StudioSurface` has Color/Roughness/Specular parameters and is two-sided.
+  - Lights (movable, candelas):
+    - `Key`: softbox camera-left, 5300 cd, 5600 K.
+    - `Fill`: camera-right, 2600 cd, no shadows.
+    - `Rim_L`/`Rim_R`: strips behind her, 6000 cd, specular 0.25.
+    - `Background_Pool`: spot on the wall, 9000 cd.
+  - `Studio_PostProcess` (unbound): fixed exposure EV100 7.9 (histogram min = max), vignette 0.3, bloom 0.15, no motion blur.
+  - `StudioCam`: CineCamera, 35 mm, 16:9 Super 35, 3.1 m away, f/16. Shallow depth of field made the hair groom speckle. It's used by the take only; the runtime view is still the PlayerStart pawn.
+    - Its own post process sets motion blur 0.25 (a 90° shutter). Movie Render Queue spreads temporal samples over the camera's shutter, and with the studio's motion blur of 0 it logged "Too many temporal samples… Shutter Angle: 0" and fell back to 1/24 s timing.
+  - BP_Vivian instance overrides:
+    - `Fuzz` (peach-fuzz groom) is hidden; it sparkled under the rim lights.
+    - `Face` "Update Animation in Editor" is on. Without it, after Sequencer restores state, the editor shows the face mesh's stale neck through the shirt. PIE was fine either way.
+  - Verified: PIE view (face luma ~149) and Lumen off (~143), so Low quality is still lit by the direct lights.
+- **Tooling:** if Claude Code starts before the editor, the unreal MCP fails to connect; `/mcp` reconnects it once the editor is up. `-ExecutePythonScript` quits the editor after running; `-ExecCmds="py <file>"` doesn't.
+- **Next:**
+  1. The user checks Video 7's sync by ear in Sequencer, especially part 2's placement and the switch at 247.3 s.
+  2. The user captures more videos with Rokoko and runs them through `rokoko_take.py`.
+  3. Optionally bake Body to `MetaHuman_ControlRig` in Sequencer to fix hands.
+  4. The 2026-10-29 open items below still stand.
+
+## Session of 2026-10-29
 
 **Done:** a packaged Windows demo app (see "Demo app" below), then low-end support on the user's request ("run on Intel UHD, DX11, smaller, smooth on low-end").
 - Commits on branch `demo-app` (`main` is still the initial commit):
@@ -157,7 +217,7 @@ The menu shows whenever the game isn't PIE (packaged, or `UnrealEditor.exe <upro
   - **DirectX 11 fallback.** D3D12 targets SM6 only and D3D11 targets SM5. When DX12 SM6 isn't available the RHI falls back to D3D11 SM5 by itself; `-dx11` forces it.
   - **First-run benchmark.** `ShowDemoMenu` runs `UGameUserSettings::RunHardwareBenchmark` when `GetLastGPUBenchmarkResult() < 0`, i.e. on a fresh PC, and applies the result. Thresholds are the engine's `PerfIndexThresholds_*` (GPU index below 18 gives Low). This PC scores CPU 215, GPU 709, giving Epic.
   - **Low quality** turns Lumen GI and reflections off (`r.Lumen.*.Allow=0`), renders at 50%, and sets `r.SkeletalMeshLODBias=2`, which also moves the MetaHuman hair to cards.
-  - **Fill light.** Without Lumen the shadowed side of the face went black, because Lumen's light there is bounced off the white studio. So `UpdateFillLight` spawns a movable SkyLight whenever Lumen is off: `SLS_CapturedScene` from the player pawn's position, `SkyDistanceThreshold` 1 so the whole studio is captured, lower hemisphere not black, intensity `FillLightIntensity` (1). It is hidden whenever Lumen runs, so PIE/Pixel Streaming and High/Epic look unchanged. It runs on BeginPlay and after `SetQualityLevel`.
+  - **Fill light.** Without Lumen the shadowed side of the face went black, because Lumen's light there was bounced off the old white studio. Since 2026-10-30 the studio is dark slate with a direct `Fill` light, so this matters less. `UpdateFillLight` spawns a movable SkyLight whenever Lumen is off: `SLS_CapturedScene` from the player pawn's position, `SkyDistanceThreshold` 1 so the whole studio is captured, lower hemisphere not black, intensity `FillLightIntensity` (1). It is hidden whenever Lumen runs, so PIE/Pixel Streaming and High/Epic look unchanged. It runs on BeginPlay and after `SetQualityLevel`.
   - **Smaller package:**
     - `Config/DefaultDeviceProfiles.ini` caps the Windows profile's texture LOD groups at 2048. The cooker drops the bigger mips; the MetaHumans' maps are 8K. The WindowsEditor profile is set back to 16384 so the editor keeps full textures.
     - `bFinalUsesRDO=True` (Oodle rate-distortion texture encoding, cook only).

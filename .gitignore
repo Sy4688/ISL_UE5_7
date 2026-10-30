@@ -22,6 +22,9 @@ Samples/PixelStreaming/
 *.VC.db
 *.VC.opendb
 
+# Python bytecode from editor scripts (Content/Python)
+__pycache__/
+
 # OS clutter
 Thumbs.db
 desktop.ini
