@@ -6,7 +6,157 @@ Everything outside this Unreal project lives in `D:\SignSaathi` (map at the bott
 
 The user is new to Unreal. Pick the Unreal approach yourself, explain it in plain terms, and offer tips on what the engine can do.
 
-## Where we left off (session of 2026-10-30)
+## Where we left off (2026-11-04, evening session: fixes verified, clipping fix improved)
+
+**Done and verified** (not committed; ask first. `Tools/PackageDemo.ps1` still holds the user's own edit):
+- **Face fix**, checked on both saved parts against `Source/…_Rokoko`:
+  - `eyeLookDown` median 0.56 → 0 (part 2: 0.48 → 0).
+  - Blink p95 0.42 → 0.92, max 1.0.
+  - `browInnerUp` rest 0.38 → 0.13; `browDown` p95 0.05 → 0.24.
+  - `jawOpen` p95 0.08 → 0.16.
+- **Clipping fix now solves both arms together** (`_fix_arms`, `_common_push`, `CLIP_COUPLE` = (10, 20) cm).
+  - Solving each arm on its own pushed a left hand left and a right hand right. Two-handed signs came apart: at 199 s ("It's not a cat") the wrists went from 7.7 to 18.6 cm apart.
+  - Now, where the wrists are within 10 cm, both get the shortest push that clears both hands (mostly forward). Between 10 and 20 cm it blends.
+  - Re-applied to both parts, saved 20:42/20:44 IST. Clipping results are unchanged from the table below.
+  - In frames where the wrists start within 12 cm, the share whose gap changes by more than 3 cm:
+
+    | | Each arm alone | Coupled |
+    |---|---|---|
+    | Part 1 | 75.8% | 1.8% |
+    | Part 2 | 34.5% | 0% |
+
+  - Cost: a hand that wasn't clipping moves with the other. Part 1's right wrist moved p90 9.3 cm, max 14.6 cm (was 5.0 / 9.3), mostly forward at belly height around 83–101 s. If that looks too far forward, narrow `CLIP_COUPLE`.
+  - `fix_clipping` prints a "two-handed frames" line (`_hand_gap_stats`).
+- **Screenshots** in `Saved/Screenshots/`:
+  - `clip_after_182s.png` and `clip_after_248s.png`: the resting left hand now hangs beside her thigh; eyes open on the camera.
+  - `clip_after_coupled_199s.png`: hands together at the throat as in the original, left forearm forward out of the belly.
+  - `clip_after_199s.png` is the pre-coupling version, with the hands spread.
+- **`_set_float_curve` fixed and tested.**
+  - In 5.7 `AnimationCurveIdentifier.curve_name` can't be set from Python. `unreal.AnimationCurveIdentifierExtensions.set_curve_identifier(unreal.AnimationCurveIdentifier(), name, type)` builds the identifier instead.
+  - Tested on a throwaway copy of part 2 (`Saved/Temp/curve_write_test.py`): 18 curves × 3100 keys in 1.6 s, identical to the saved part. `fix_face` now takes seconds instead of ~11 minutes.
+- **Still left:** part 1's left arm has 0.9% of frames >1 cm, deepest 3.2 cm at part time 185.2 s (timeline 182.3 s). It looked fine in the screenshot.
+
+**Next:**
+1. The user checks the take in Sequencer: hands (especially two-handed signs), eyes, brows, mouthing.
+2. Commit when the user says so.
+
+**Python/MCP notes from this session:**
+- `sys.__stdout__` is None in the editor. To copy output, wrap the replaced `sys.stdout`.
+- `Saved/Temp/run_to_file.py` runs a script and writes its output to a file, for calls over 60 s whose output can get lost. Set `RUN_SCRIPT`, `RUN_OUT`, `RUN_GLOBALS`.
+- `EditorAssetLibrary.delete_asset` fails while a Python variable still references the asset or its controller. It logs an ensure plus "ForceDeleteObject failed … potentially corrupt".
+  - Do the work inside a function, then `gc.collect()` and `unreal.SystemLibrary.collect_garbage()`, then delete. That worked for an unsaved duplicate.
+- `Saved/Temp/clip_diag.py` now starts from the saved pre-fix arms and uses `_fix_arms`. `DIAG_COUPLE '0,0'` reproduces the old per-arm solve. Frames are cached in `rokoko_take._diag_frames`.
+- `Saved/Temp/apply_clip.py` re-applies `fix_clipping` and keeps the built body SDF across the module reload.
+
+## Session of 2026-11-04 (morning): the fixes were written
+
+`fix_face` and `fix_clipping` are in `Content/Python/rokoko_take.py`, wired into `run()` (after `fix_root`, `fixes=True`). Also added: `fix(take)`, CLI `--fix` / `--no-fix`, `measure_clipping(anim)` and `unfix_clipping(anim)`. Screenshots: run `Saved/Temp/seq_at.py` with `SEQ_AT_SECONDS` set, use game view, then `control_editor.screenshot`. The "before" frames are `Saved/Screenshots/clip_before_{182,199,248}s.png`.
+
+**How the fixes work** (details are in the code comments):
+- **Face:** each eye's gaze is recentred (median → camera). Blink rest maps to open and the median blink-event peak (about 0.48) to fully closed. Squint rest is removed. Brows rest at their 30th percentile with a 1.5× gain, and the inner brow dropping below its rest drives `browDown`: the tracker records furrows that way (`browInnerUp`/`browDown` correlation −0.6/−0.7). `jawOpen` gets 2×. Gaze, brows and jaw are lightly smoothed; blinks are not. It always reads `Source/…_Rokoko`, so re-running it is safe.
+- **Clipping:**
+  - The body surface is Vivian's shirt and jeans (`Torso`/`Legs` components). The `Body` mesh has no torso under clothes.
+  - It is built as a bind-pose signed distance field (1.5 cm grid). Inside/outside comes from radial profiles around the spine and each thigh, because normals at the hems and arm holes were wrong.
+  - Test points: 80 per arm, from the sleeves and hands, fingers excluded so contact signs still touch.
+  - Pushes: along the surface normal near the surface; deeper than 3 cm, horizontally away from the spine (not a thigh: that pushed a hip-resting hand across the crotch). Vertical pushes are damped to 0.35.
+  - Each push is held ±0.15 s, eased with σ 0.07 s, iterated 8×, and capped at the local depth + 6 cm. Two-bone IK keeps the elbow a hinge and the hand's world rotation.
+  - Wrists that are close share one push (`CLIP_COUPLE`, added in the evening session above).
+  - It starts from the arms saved in `Saved/Rokoko/<Take>/*_arms_before_fix.npz`, so it is re-runnable; `run()` deletes those files after a fresh retarget.
+  - About 1 minute for part 1.
+- **Dry-run results** (shirt/jeans surface, so not comparable with the capsule numbers below):
+
+  | | Before: >1 cm / >3 cm / deepest | After: >1 cm / >3 cm / deepest |
+  |---|---|---|
+  | Part 1, left arm | 96.6% / 88.6% / 10.7 cm | 0.9% / 0% / 3.2 cm |
+  | Part 1, right arm | 51.6% / 11.0% / 6.3 cm | 0% / 0% / 0 cm |
+  | Part 2, left arm | 91.6% / 29.3% / 8.9 cm | 0% / 0% / 0 cm |
+  | Part 2, right arm | 20.6% / 3.7% / 4.2 cm | 0% / 0% / 0 cm |
+
+  - Frames that clipped now end about 1 cm off the clothing (median).
+  - The biggest wrist moves (about 16 cm) are part 1, 175–189 s: the left hand starts 10 cm inside her pelvis and moves out to her hip.
+  - `Saved/Temp/clip_diag.py` reruns this without writing (`DIAG_PARTS`, `DIAG_SIDES`, `DIAG_ITER`, `DIAG_SLACK`).
+- **Python/MCP notes from this session:**
+  - In 5.7, GeometryScript functions are methods on `unreal.DynamicMesh`, plus `unreal.GeometryScript_AssetUtils.copy_mesh_from_skeletal_mesh` and `unreal.GeometryScript_List.convert_vector_list_to_array`.
+  - `AnimationDataModel.get_bone_track_by_name(...).internal_track_data` returns empty arrays in 5.7. Use `APE.get_anim_pose_at_frame` (about 0.8 ms per frame for 23 bones).
+  - MCP calls over 60 s go to the background, and their completion notice can get lost. `manage_tools.get_task_result` reads one.
+  - Script output never reaches the editor log.
+
+## Session of 2026-11-03 (measurement only; its plan is now implemented above)
+
+**Asked by the user:** for the demo, fix Vivian's hands clipping into her body, open her half-closed eyes, and make facial expressions stronger in the Video 7 take.
+
+- **Sync:** the user watched part 1 → 2 in Sequencer and thinks the placement is okay ("i think it's okay right?"). Treat it as accepted unless they say otherwise.
+  - The check that was suggested: count the "cars" signs around the switch (frame 14838). The subtitle lines "They're not cars" are at 240.1 s and 243.4 s.
+    - A repeat after the switch means part 2 is late.
+    - A missing one means part 2 is early.
+- **Face capture was Rokoko's Android face capture** (not iPhone ARKit). Expect weaker, noisier curves than TrueDepth.
+- **Face curves, measured** (raw `Source/A_Video7_Part1_Rokoko` and retargeted `A_Video7_Part1` are identical; 52 curves, 60 fps):
+  - **`eyeLookDownLeft/Right`: median 0.56 (p5 0.45) for the whole take.** The interpreter was looking down, probably at the video they were interpreting. The MetaHuman lids follow the gaze, and that is the "half-closed eyes". Part 2: median 0.48.
+  - `eyeBlink`: median 0.11, p95 0.42, max 0.71, so real blinks never fully close. `eyeSquint`: median 0.09.
+  - `browInnerUp`: median 0.38, a constantly raised, worried rest. `browOuterUp` is asymmetric (L 0.29, R 0.46 median), which looks like a tracker bias. `browDown` is almost never detected (max 0.13).
+  - Mouth: `jawOpen` p95 0.08, max 0.34, so mouthing barely shows. `mouthSmile` is fine (p95 ~0.8).
+  - Part 2's curves are "steppy" (p25 = median = p75 on many curves). The tracker probably held values during dropouts.
+- **Planned face fix (not written yet):** `fix_face(anim)` in `rokoko_take.py`, run after `fix_root`.
+  - Read the raw curves from `Source/A_<Take>_PartN_Rokoko`, so re-running it is safe, and write them to `A_<Take>_PartN`.
+  - Per part and per eye:
+    - Subtract the resting `eyeLookDown` (median → 0) so she looks at the camera.
+    - Remap blink with a smoothstep from the median to ~p99.5, so rest is open and blinks close fully.
+    - Bring the brows to a common low rest and apply a ~1.5× gain to deviations from it. Raised and furrowed brows are ISL grammar.
+    - Apply ~2× to `jawOpen`.
+    - Lightly smooth gaze and brows, but not blinks.
+  - API: `AnimationLibrary.get_float_keys`, then `remove_curve` / `add_curve` / `add_float_curve_keys`.
+  - Then check it in Sequencer.
+- **Proportions** (reference poses):
+
+  | | Vivian (`f_tal_nrw_body`) | Rokoko actor (`SK_Rokoko_Video7`) |
+  |---|---|---|
+  | Shoulders (upperarm L–R) | 28.1 cm | 38.4 cm |
+  | Upper arm | 23.8 cm | 27.8 cm |
+  | Forearm | 23.0 cm | 27.3 cm |
+  | Torso (pelvis → neck_01) | 46.1 cm | 57.6 cm |
+  | Head bone z | 143.4 cm | 163.3 cm |
+  | Arm length / shoulder width | **1.67** | **1.43** |
+
+  - Vivian's arms are ~17% longer relative to her shoulders. The retarget copies joint angles, so hands and forearms that crossed in front of the interpreter end up deeper across and into Vivian.
+  - The actor profile looks plausible for a ~180 cm adult, so the user's custom measurements are not the obvious culprit. The suit measures angles, so profile lengths matter less than the calibration pose.
+- **Clipping, measured** at 5 Hz over the visible ranges:
+  - Torso proxy: Vivian's physics asset `f_tal_nrw_body_Physics` capsules (pelvis, spine_02, spine_05 ×3, clavicles, neck_01, head), plus a synthetic belly capsule from the spine_02 body to the spine_05 body, r 9.5.
+  - Test points and their radii: wrist 2.5, palm 2.5, knuckles 2, and forearm 3.5, at 60% from elbow to wrist.
+  - Results:
+
+    | | Inside >1 cm | >3 cm | >6 cm | Deepest |
+    |---|---|---|---|---|
+    | Part 1, left arm | 74% of the time | 58% | 30% | 11.9 cm |
+    | Part 1, right arm | 51% | 14% | 0.7% | 7.8 cm |
+    | Part 2, left arm | 46% | 8% | 1.2% | 7.2 cm |
+    | Part 2, right arm | 27% | 8% | 0% | 4.9 cm |
+
+  - Almost all hits are the **forearm** (part 1: 1470 forearm hits against ~80 for the hand), into spine_05 (chest), spine_02 and pelvis.
+  - The worst is the **left forearm/wrist sunk into the pelvis, timeline 138–186 s (frames 8280–11160, 10–12 cm)**. That's probably the left arm resting at the hip while the right hand signs.
+  - The capsules are rough proxies, so read these as relative numbers.
+- **Planned clipping fix (not written yet):** `fix_clipping(anim)` in `rokoko_take.py`.
+  1. Per frame, push the wrist and elbow out of the torso capsules (plus ~1 cm for clothing).
+  2. Re-solve upperarm/lowerarm with two-bone IK, keeping the hand's world rotation.
+  3. Smooth the push over time (Gaussian ±0.2 s, re-check, iterate 2–3×) so nothing pops.
+  4. Write with `AnimationDataController.set_bone_track_keys`.
+  5. Then re-run the measurement; the target is ~0% >3 cm.
+  - The retargeter's arm IK "Blend to Source" option is unscaled and suits same-size characters, so it fits this mismatch less well.
+  - Contact signs (pointing to the chest for "I") must end *at* the surface, not pushed far off.
+- **Python notes:**
+  - `PhysicsAsset.SkeletalBodySetups` isn't exposed. Probe `unreal.find_object(None, '<pa path>:SkeletalBodySetup_<i>')` for i in 0–400; 19 were found.
+  - `KSphylElem` fields only read via `get_editor_property('radius'|'length'|'center'|'rotation')`. The capsule axis is the element's local Z.
+  - `AnimPoseExtensions.get_anim_pose_at_frame` with `optional_skeletal_mesh` = Vivian's body costs ~2 ms per frame (a full 60 fps pass of both parts takes ~40 s).
+  - The measurement code was inline MCP Python and isn't saved; rewrite it from the description above.
+- **Vivian's Body** (in Main): anim class `ABP_ISL`, post-process ABP `f_tal_nrw_animbp_Cinematic`.
+- **Launching the editor from Claude:**
+  - `-ExecCmds="py <file>"` with a script that uses `unreal.register_slate_post_tick_callback` waits until the world is Main and the asset registry is idle, then opens a sequence. That worked for opening `LS_Video7_Take` at frame 14400.
+  - When waiting for startup, check that the log's first line changed (the old log rotates) and match the script's own printed tag, not its name: the name also appears in the command-line lines of the log.
+- **Next:**
+  1. Write `fix_face` and `fix_clipping`, apply them to Video 7's two parts, re-measure, and have the user check them in Sequencer.
+  2. Add both to `run()` for future takes.
+  3. Tip for the user's next capture: have the interpreter look at a screen at camera height, and calibrate the neutral face in the face app.
+
+## Session of 2026-10-30
 
 **Done:** a Rokoko capture of Video 7 retargeted to Vivian as one take, a studio set in Main, and a pipeline for future takes. Committed on `demo-app`. `Tools/PackageDemo.ps1` holds the user's own uncommitted edit, left out on purpose.
 - **Source:** `Video7_ue5.fbx` (part 1, 272.1 s) and `Video7_PART2_ue5.fbx` (part 2, 51.65 s) from Rokoko Studio.

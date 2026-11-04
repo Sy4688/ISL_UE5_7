@@ -10,12 +10,18 @@ Editor console (backtick key):
         The lesson comes from D:/SignSaathi/Dataset (Videos/... [<id>].mp4, SRT numbered as in Video Links.txt).
     py rokoko_take.py Video7 --lesson aN1dAHdHsLg --resync
         The same for a take already imported: rebuilds only its sequence (hand trims in it are lost).
+    py rokoko_take.py Video7 --fix
+        Re-applies the face clean-up and the arm clipping fix to a take already imported (--no-fix skips them in a run).
 
 Python:
     import rokoko_take
     rokoko_take.run('Video8', lesson='aN1dAHdHsLg')
     rokoko_take.add_lesson('Video7', 'aN1dAHdHsLg')
     rokoko_take.render('Video8')     # Movie Render Queue, PNG frames + MP4 under Saved/MovieRenders/Video8
+    rokoko_take.fix('Video7')        # fix_face + fix_clipping on every part
+    a = unreal.load_asset('/Game/Rokoko/Video7/A_Video7_Part1')
+    rokoko_take.measure_clipping(a)  # how deep the forearms/hands go into her clothing
+    rokoko_take.unfix_clipping(a)    # back to the arms from before the fix (kept in Saved/Rokoko/<Take>/)
 
 What it builds (Main must be the open level):
     /Game/Rokoko/<Take>/Source/   SK_Rokoko_<Take> (+ skeleton) and the raw A_<Take>_PartN_Rokoko
@@ -25,7 +31,9 @@ What it builds (Main must be the open level):
 
 After retargeting, each part's root track is rewritten: translation zeroed (Rokoko leaves the actor's spot in the
 capture volume there, Video 7 was 1.3 m off) and yaw set so the median facing points at the camera. Re-running the
-retarget by hand undoes that; call fix_root() again.
+retarget by hand undoes that; call fix_root() again. Then fix_face cleans up the phone face capture (gaze on the
+camera, full blinks, brows and jaw stronger) and fix_clipping keeps the forearms and hands out of her shirt and jeans;
+see their sections below.
 
 The sequence puts the parts on one row, each starting BLEND seconds before the previous one ends, so Sequencer
 crossfades the overlap. Drag or trim a part in Sequencer and the overlap stays the blend.
@@ -236,6 +244,848 @@ def fix_root(anim):
     after = _median_facing(anim)
     print('  %s: facing %.1f -> %.1f deg, root yaw %.1f' % (anim.get_name(), facing, after, yaw))
     return facing, after
+
+
+# --- Face clean-up -------------------------------------------------------------------------------------------------
+# Rokoko's phone face capture sees the interpreter looking down at the video they interpret, with a raised, worried
+# brow and lids that never fully close. The MetaHuman's lids follow the gaze, so she looks half asleep. fix_face
+# recentres the gaze on the camera, makes blinks close, gives the brows a neutral rest with stronger raises and
+# furrows (they carry ISL grammar), and opens the jaw more so mouthing shows. It always starts from the imported
+# Rokoko curves, so running it again gives the same result.
+
+FACE_CURVES = ['eyeBlinkLeft', 'eyeBlinkRight', 'eyeLookDownLeft', 'eyeLookDownRight', 'eyeLookUpLeft', 'eyeLookUpRight',
+               'eyeLookInLeft', 'eyeLookInRight', 'eyeLookOutLeft', 'eyeLookOutRight', 'eyeSquintLeft', 'eyeSquintRight',
+               'browInnerUp', 'browOuterUpLeft', 'browOuterUpRight', 'browDownLeft', 'browDownRight', 'jawOpen']
+GAZE_SMOOTH = 2.0     # Gaussian sigma in frames: removes tracker jitter, keeps saccades
+BROW_SMOOTH = 3.0
+JAW_SMOOTH = 2.0
+BROW_REST = 30        # percentile of each brow curve taken as her neutral brow
+BROW_GAIN = 1.5
+JAW_GAIN = 2.0
+
+
+def _np():
+    import numpy
+    return numpy
+
+
+def _gauss(x, sigma):
+    np = _np()
+    if sigma <= 0 or len(x) < 3:
+        return np.asarray(x, dtype=float)
+    r = max(1, int(3 * sigma + 0.5))
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / float(sigma)) ** 2)
+    pad = np.pad(np.asarray(x, dtype=float), [(r, r)] + [(0, 0)] * (np.ndim(x) - 1), mode='edge')
+    if np.ndim(x) == 1:
+        return np.convolve(pad, k / k.sum(), mode='valid')
+    return np.stack([np.convolve(pad[:, j], k / k.sum(), mode='valid') for j in range(pad.shape[1])], 1)
+
+
+def _blink_closed(b, rest):
+    """The blink level that should mean fully closed: the median peak of the blink events."""
+    np = _np()
+    peaks = []
+    for i in range(1, len(b) - 1):
+        if b[i] >= b[i - 1] and b[i] > b[i + 1] and b[i] > rest + 0.15:
+            if peaks and i - peaks[-1] < 15:
+                if b[i] > b[peaks[-1]]:
+                    peaks[-1] = i
+            else:
+                peaks.append(i)
+    closed = float(np.median(b[peaks])) if len(peaks) >= 5 else float(np.percentile(b, 99))
+    return max(closed, rest + 0.2), len(peaks)
+
+
+def face_curves(c):
+    """c: the raw ARKit curves by name (arrays, one value per frame). Returns the cleaned curves and a summary."""
+    np = _np()
+    out, notes = {}, []
+    for side in ('Left', 'Right'):
+        # Gaze as signed up/down and out/in, recentred so her usual gaze is the camera.
+        v = _gauss(c['eyeLookUp' + side] - c['eyeLookDown' + side], GAZE_SMOOTH)
+        h = _gauss(c['eyeLookOut' + side] - c['eyeLookIn' + side], GAZE_SMOOTH)
+        v0, h0 = np.median(v), np.median(h)
+        v, h = v - v0, h - h0
+        out['eyeLookUp' + side], out['eyeLookDown' + side] = np.clip(v, 0, 1), np.clip(-v, 0, 1)
+        out['eyeLookOut' + side], out['eyeLookIn' + side] = np.clip(h, 0, 1), np.clip(-h, 0, 1)
+        # Blinks: rest open, the typical blink fully closed. Not smoothed, blinks are only a few frames long.
+        b = c['eyeBlink' + side]
+        rest = float(np.median(b))
+        closed, events = _blink_closed(b, rest)
+        x = np.clip((b - rest) / (closed - rest), 0, 1)
+        out['eyeBlink' + side] = x * x * (3 - 2 * x)
+        sq = c['eyeSquint' + side]
+        out['eyeSquint' + side] = np.clip(sq - np.median(sq), 0, 1)
+        notes.append('%s eye: gaze down %.2f, out %+.2f recentred; blink rest %.2f, closed at %.2f (%d blinks)' % (
+            side.lower(), -v0, h0, rest, closed, events))
+    # Brows: a low neutral rest and stronger movement. The tracker hardly reports browDown; a furrow shows up as the
+    # inner brow dropping below its rest, so that drop drives browDown.
+    inner = _gauss(c['browInnerUp'], BROW_SMOOTH)
+    inner_rest = np.percentile(inner, BROW_REST)
+    out['browInnerUp'] = np.clip(BROW_GAIN * (inner - inner_rest), 0, 1)
+    furrow = BROW_GAIN * np.clip(inner_rest - inner, 0, None)
+    for side in ('Left', 'Right'):
+        o = _gauss(c['browOuterUp' + side], BROW_SMOOTH)
+        out['browOuterUp' + side] = np.clip(BROW_GAIN * (o - np.percentile(o, BROW_REST)), 0, 1)
+        d = _gauss(c['browDown' + side], BROW_SMOOTH)
+        out['browDown' + side] = np.clip(BROW_GAIN * (d - np.percentile(d, BROW_REST)) + furrow, 0, 1)
+    out['jawOpen'] = np.clip(JAW_GAIN * _gauss(c['jawOpen'], JAW_SMOOTH), 0, 1)
+    notes.append('brows: inner rest %.2f -> 0, raise p95 %.2f -> %.2f, furrow p95 %.2f; jaw p95 %.2f -> %.2f' % (
+        inner_rest, np.percentile(c['browInnerUp'], 95), np.percentile(out['browInnerUp'], 95),
+        np.percentile(out['browDownLeft'], 95), np.percentile(c['jawOpen'], 95), np.percentile(out['jawOpen'], 95)))
+    return out, notes
+
+
+def _raw_anim(anim):
+    """The imported Rokoko take (Source/A_<Take>_PartN_Rokoko) a retargeted part was made from."""
+    folder, name = anim.get_path_name().split('.')[0].rsplit('/', 1)
+    path = '%s/Source/%s_Rokoko' % (folder, name)
+    return unreal.load_asset(path) if eal.does_asset_exist(path) else None
+
+
+def _set_float_curve(anim, ctrl, name, times, values):
+    """Replace a float curve's keys in one call. AnimationLibrary.add_float_curve_keys adds keys one at a time and
+    took ~11 minutes for 18 curves of 16k keys; the controller's set_curve_keys takes the whole array."""
+    rct = unreal.RawCurveTrackTypes.RCT_FLOAT
+    if not AL.does_curve_exist(anim, name, rct):
+        AL.add_curve(anim, name, rct, False)
+    # The identifier's fields aren't exposed to Python in 5.7; set_curve_identifier fills them.
+    cid = unreal.AnimationCurveIdentifierExtensions.set_curve_identifier(unreal.AnimationCurveIdentifier(), name, rct)
+    keys = []
+    for t, v in zip(times, values):
+        k = unreal.RichCurveKey()
+        k.set_editor_property('time', float(t))
+        k.set_editor_property('value', float(v))
+        keys.append(k)
+    if not ctrl.set_curve_keys(cid, keys, False):
+        raise RuntimeError('Could not write curve %s on %s' % (name, anim.get_name()))
+
+
+def fix_face(anim):
+    """Rewrite the part's face curves from the imported Rokoko curves (see face_curves). Safe to run again."""
+    np = _np()
+    raw = _raw_anim(anim)
+    if raw is None:
+        unreal.log_warning('rokoko_take: no Source/%s_Rokoko for %s; cleaning its own curves' % (anim.get_name(), anim.get_name()))
+        raw = anim
+    have = set(str(n) for n in AL.get_animation_curve_names(raw, unreal.RawCurveTrackTypes.RCT_FLOAT))
+    missing = [n for n in FACE_CURVES if n not in have]
+    if missing:
+        unreal.log_warning('rokoko_take: %s has no face curves %s; face left as it is' % (raw.get_name(), missing))
+        return None
+    times, c = None, {}
+    for n in FACE_CURVES:
+        t, v = AL.get_float_keys(raw, n)
+        times = times or list(t)
+        c[n] = np.array(v, dtype=float)
+    new, notes = face_curves(c)
+    ctrl = anim.get_editor_property('controller')
+    ctrl.open_bracket('Rokoko face fix', False)
+    for n, v in new.items():
+        _set_float_curve(anim, ctrl, n, times, v)
+    ctrl.close_bracket(False)
+    eal.save_loaded_asset(anim)
+    print('  %s face:' % anim.get_name())
+    for line in notes:
+        print('    ' + line)
+    return new
+
+
+# --- Arm clipping --------------------------------------------------------------------------------------------------
+# The retarget copies joint angles. Vivian's arms are long for her narrow shoulders (arm/shoulder width 1.67 against
+# the actor's 1.43), so a forearm that crossed in front of the interpreter, or a hand resting at the hip, ends up inside
+# her shirt or jeans. fix_clipping finds, frame by frame, how far the sleeves and hands are inside the clothing and
+# moves the wrist and elbow out (two-bone IK, the hand keeps its world rotation), with the push eased in and out over
+# a fraction of a second so nothing pops. Contacts end at the clothing surface (plus CLIP_MARGIN), not off it.
+#
+# The body is the shirt and jeans themselves, as a signed distance field in the bind pose; a point is "unposed" with
+# the spine, clavicle or thigh bone nearest it and looked up there. The arms are test points sampled from the sleeves
+# and the hands (fingers left out, so pointing at the chest still touches it).
+#
+# The two arms are solved together: where the wrists are close (CLIP_COUPLE), both get the one push that clears both
+# hands, so hands that touch or cross in a two-handed sign stay as they were relative to each other.
+#
+# The arm tracks from before the first fix are kept in Saved/Rokoko/<Take>/, so fix_clipping always starts from them
+# (re-running it gives the same result) and unfix_clipping puts them back.
+
+CLIP_MARGIN = 0.5        # cm of clearance between sleeve or hand and the clothing
+CLIP_GRID = 1.5          # cm, SDF grid spacing
+CLIP_TEST_POINTS = 80    # per arm
+CLIP_HOLD = 0.15         # s: a push is held this long either side of the frames that need it...
+CLIP_EASE = 0.07         # s: ...then eased with a Gaussian of this sigma
+CLIP_ITERATIONS = 8
+CLIP_VERTICAL = 0.35     # how much of a push may go up or down (1 = straight out of the surface)
+CLIP_SLACK = 6.0         # cm a wrist or elbow may move beyond the deepest clipping around that frame
+CLIP_COUPLE = (10.0, 20.0)   # cm: wrists closer than the first share one push (two-handed signs keep their shape),
+                             # further apart than the second are pushed each on its own, in between a blend
+AVATAR_PARTS = ('Torso', 'Legs')   # BP_Vivian components that make up the body surface (shirt, jeans)
+
+_TORSO_BONES = ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'spine_04', 'spine_05', 'clavicle_l', 'clavicle_r',
+                'thigh_l', 'thigh_r']
+_KEY_BONES = set(_TORSO_BONES + ['root', 'neck_01', 'upperarm_l', 'upperarm_r', 'lowerarm_l', 'lowerarm_r',
+                                 'hand_l', 'hand_r', 'calf_l', 'calf_r'])
+_FINGERS = ('thumb', 'index', 'middle', 'ring', 'pinky')
+# Bones a point near the body is unposed with, and the segment (bone -> end bone) whose distance picks it.
+_UNPOSE = [('pelvis', 'spine_02'), ('spine_02', 'spine_04'), ('spine_04', 'neck_01'), ('clavicle_l', 'upperarm_l'),
+           ('clavicle_r', 'upperarm_r'), ('thigh_l', 'calf_l'), ('thigh_r', 'calf_r')]
+_ARMS = {s: ('clavicle_' + s, 'upperarm_' + s, 'lowerarm_' + s, 'hand_' + s) for s in 'lr'}
+_POSE_BONES = sorted(set([b for u in _UNPOSE for b in u] + list(_ARMS['l']) + list(_ARMS['r'])))
+_body_cache = {}
+
+
+def _q2m(q):
+    """Quaternions (..., 4) as x, y, z, w -> rotation matrices (..., 3, 3) acting on column vectors."""
+    np = _np()
+    x, y, z, w = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
+    m = np.empty(q.shape[:-1] + (3, 3))
+    m[..., 0, 0] = 1 - 2 * (y * y + z * z); m[..., 0, 1] = 2 * (x * y - w * z); m[..., 0, 2] = 2 * (x * z + w * y)
+    m[..., 1, 0] = 2 * (x * y + w * z); m[..., 1, 1] = 1 - 2 * (x * x + z * z); m[..., 1, 2] = 2 * (y * z - w * x)
+    m[..., 2, 0] = 2 * (x * z - w * y); m[..., 2, 1] = 2 * (y * z + w * x); m[..., 2, 2] = 1 - 2 * (x * x + y * y)
+    return m
+
+
+def _m2q(m):
+    """Rotation matrices (K, 3, 3) -> unit quaternions (K, 4), kept in one hemisphere from frame to frame."""
+    np = _np()
+    K = m.shape[0]
+    q = np.empty((K, 4))
+    tr = m[:, 0, 0] + m[:, 1, 1] + m[:, 2, 2]
+    cases = [tr > 0,
+             (m[:, 0, 0] >= m[:, 1, 1]) & (m[:, 0, 0] >= m[:, 2, 2]),
+             m[:, 1, 1] >= m[:, 2, 2],
+             np.ones(K, bool)]
+    done = np.zeros(K, bool)
+    for k, sel in enumerate(cases):
+        i = sel & ~done
+        done |= i
+        a = m[i]
+        if k == 0:
+            s = np.sqrt(tr[i] + 1.0) * 2
+            q[i] = np.stack([(a[:, 2, 1] - a[:, 1, 2]) / s, (a[:, 0, 2] - a[:, 2, 0]) / s, (a[:, 1, 0] - a[:, 0, 1]) / s, 0.25 * s], 1)
+        elif k == 1:
+            s = np.sqrt(1.0 + a[:, 0, 0] - a[:, 1, 1] - a[:, 2, 2]) * 2
+            q[i] = np.stack([0.25 * s, (a[:, 0, 1] + a[:, 1, 0]) / s, (a[:, 0, 2] + a[:, 2, 0]) / s, (a[:, 2, 1] - a[:, 1, 2]) / s], 1)
+        elif k == 2:
+            s = np.sqrt(1.0 + a[:, 1, 1] - a[:, 0, 0] - a[:, 2, 2]) * 2
+            q[i] = np.stack([(a[:, 0, 1] + a[:, 1, 0]) / s, 0.25 * s, (a[:, 1, 2] + a[:, 2, 1]) / s, (a[:, 0, 2] - a[:, 2, 0]) / s], 1)
+        else:
+            s = np.sqrt(1.0 + a[:, 2, 2] - a[:, 0, 0] - a[:, 1, 1]) * 2
+            q[i] = np.stack([(a[:, 0, 2] + a[:, 2, 0]) / s, (a[:, 1, 2] + a[:, 2, 1]) / s, 0.25 * s, (a[:, 1, 0] - a[:, 0, 1]) / s], 1)
+    q /= np.linalg.norm(q, axis=1, keepdims=True)
+    for k in range(1, K):
+        if np.dot(q[k], q[k - 1]) < 0:
+            q[k] = -q[k]
+    return q
+
+
+def _unit(v):
+    np = _np()
+    n = np.linalg.norm(v, axis=-1, keepdims=True)
+    return v / np.maximum(n, 1e-9)
+
+
+def _axis_angle(axis, angle):
+    """Rotation matrices about unit axes (..., 3) by angles (...)."""
+    np = _np()
+    x, y, z = axis[..., 0], axis[..., 1], axis[..., 2]
+    c, s = np.cos(angle), np.sin(angle)
+    C = 1 - c
+    m = np.empty(axis.shape[:-1] + (3, 3))
+    m[..., 0, 0] = c + x * x * C; m[..., 0, 1] = x * y * C - z * s; m[..., 0, 2] = x * z * C + y * s
+    m[..., 1, 0] = y * x * C + z * s; m[..., 1, 1] = c + y * y * C; m[..., 1, 2] = y * z * C - x * s
+    m[..., 2, 0] = z * x * C - y * s; m[..., 2, 1] = z * y * C + x * s; m[..., 2, 2] = c + z * z * C
+    return m
+
+
+def _arc(a, b):
+    """Shortest rotations taking unit vectors a to unit vectors b, (K, 3) -> (K, 3, 3)."""
+    np = _np()
+    ax = np.cross(a, b)
+    s = np.linalg.norm(ax, axis=1)
+    ang = np.arctan2(s, np.sum(a * b, 1))
+    return _axis_angle(ax / np.maximum(s, 1e-9)[:, None], np.where(s > 1e-9, ang, 0.0))
+
+
+def _seg_dist(p, a, b):
+    """Distances from points p (K, N, 3) to segments a-b (K, 3) and the closest points."""
+    np = _np()
+    ab = (b - a)[:, None, :]
+    t = np.clip(np.sum((p - a[:, None, :]) * ab, -1) / np.maximum(np.sum(ab * ab, -1), 1e-9), 0, 1)
+    c = a[:, None, :] + t[..., None] * ab
+    return np.linalg.norm(p - c, axis=-1), c
+
+
+def _mesh(mesh, lod):
+    """A skeletal mesh's bind-pose vertices, normals and each vertex's dominant bone name."""
+    np = _np()
+    L = unreal.GeometryScript_List
+    read = unreal.GeometryScriptMeshReadLOD()
+    read.set_editor_property('lod_index', lod)
+    dm, outcome = unreal.GeometryScript_AssetUtils.copy_mesh_from_skeletal_mesh(
+        mesh, unreal.DynamicMesh(), unreal.GeometryScriptCopyMeshFromAssetOptions(), read)
+    if outcome != unreal.GeometryScriptOutcomePins.SUCCESS:
+        raise RuntimeError('Could not read %s' % mesh.get_path_name())
+    pos = np.array([(v.x, v.y, v.z) for v in L.convert_vector_list_to_array(dm.get_all_vertex_positions(False)[1])])
+    bones = dm.get_all_bones_info()[1]
+    names = [str(b.name) for b in bones]
+    parent = [b.parent_index for b in bones]
+    ref = {}
+    for b in bones:
+        t = b.world_transform
+        ref[str(b.name)] = (np.array([t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w]),
+                            np.array([t.translation.x, t.translation.y, t.translation.z]))
+    key = []
+    for i in range(len(names)):
+        k = i
+        while k >= 0 and names[k] not in _KEY_BONES:
+            k = parent[k]
+        key.append(names[k] if k >= 0 else 'root')
+    dom = [dm.get_largest_vertex_bone_weight(i)[1].bone_index for i in range(len(pos))]
+    vkey = np.array([key[d] for d in dom])
+    finger = np.array([names[d].startswith(_FINGERS) and 'metacarpal' not in names[d] for d in dom])
+    return pos, vkey, finger, ref
+
+
+class _Profile:
+    """A solid that is star-shaped around an axis (the torso around the spine, a thigh around its bone): per 2 cm
+    slice along the axis, the outermost surface radius by angle. Decides inside/outside without trusting normals,
+    which hems, collars and the arm holes get wrong."""
+    ROW, BINS = 2.0, 48
+
+    def __init__(self, P, origin, axis):
+        np = _np()
+        u = _unit(np.asarray(axis, dtype=float))
+        e1 = _unit(np.cross(u, [0.0, 1.0, 0.0]) if abs(u[1]) < 0.9 else np.cross(u, [1.0, 0.0, 0.0]))
+        self.o, self.f = np.asarray(origin, dtype=float), np.stack([u, e1, np.cross(u, e1)])
+        q = (P - self.o) @ self.f.T
+        self.s0 = q[:, 0].min()
+        n = int((q[:, 0].max() - self.s0) / self.ROW) + 1
+        row = ((q[:, 0] - self.s0) / self.ROW).astype(int)
+        self.c = np.full((n, 2), np.nan)
+        self.r = np.zeros((n, self.BINS))
+        for i in range(n):
+            ab = q[row == i, 1:]
+            if len(ab) < 10:
+                continue
+            c = (ab.min(0) + ab.max(0)) / 2
+            d = ab - c
+            th = ((np.arctan2(d[:, 1], d[:, 0]) + np.pi) / (2 * np.pi) * self.BINS).astype(int) % self.BINS
+            r = np.zeros(self.BINS)
+            np.maximum.at(r, th, np.hypot(d[:, 0], d[:, 1]))
+            filled = np.nonzero(r > 0)[0]
+            if len(filled) < 0.6 * self.BINS:
+                continue
+            self.c[i] = c
+            self.r[i] = np.interp(np.arange(self.BINS), filled, r[filled], period=self.BINS)
+
+    def inside(self, p):
+        np = _np()
+        q = (p - self.o) @ self.f.T
+        row = np.floor((q[:, 0] - self.s0) / self.ROW).astype(int)
+        ok = (row >= 0) & (row < len(self.c))
+        row = np.clip(row, 0, len(self.c) - 1)
+        c = self.c[row]
+        ok &= ~np.isnan(c[:, 0])
+        d = q[:, 1:] - np.nan_to_num(c)
+        th = (np.arctan2(d[:, 1], d[:, 0]) + np.pi) / (2 * np.pi) * self.BINS - 0.5
+        b0 = np.floor(th).astype(int)
+        t = th - b0
+        r = (1 - t) * self.r[row, b0 % self.BINS] + t * self.r[row, (b0 + 1) % self.BINS]
+        return ok & (np.hypot(d[:, 0], d[:, 1]) < r)
+
+
+class _Body:
+    """Signed distance to Vivian's clothing in the bind pose, plus her arm test points."""
+
+    def __init__(self, avatar):
+        np = _np()
+        comps = {c.get_name(): c for c in avatar.get_components_by_class(unreal.SkeletalMeshComponent)}
+        meshes = [comps[n].get_editor_property('skinned_asset') for n in AVATAR_PARTS if n in comps]
+        if not meshes:
+            raise RuntimeError('%s has none of %s' % (AVATAR_PARTS, sorted(comps)))
+        hands_mesh = comps['Body'].get_editor_property('skinned_asset')
+        ref = None
+        surf, keys = [], []
+        for m in meshes:
+            pos, vkey, _, ref = _mesh(m, 0)
+            sel = np.isin(vkey, _TORSO_BONES)
+            surf.append(pos[sel]); keys.append(vkey[sel])
+        self.ref = ref
+        P, K = np.concatenate(surf), np.concatenate(keys)
+        self.surface = len(P)
+        trunk = ~np.isin(K, ['thigh_l', 'thigh_r'])
+        solids = [_Profile(P[trunk], (0, 0, 0), (0, 0, 1))]
+        for s in 'lr':
+            solids.append(_Profile(P[K == 'thigh_' + s], ref['thigh_' + s][1], ref['calf_' + s][1] - ref['thigh_' + s][1]))
+        # The SDF grid: distance to the nearest clothing vertex, negative inside any of the solids.
+        lo, hi = P.min(0) - 10, P.max(0) + 10
+        h = CLIP_GRID
+        shape = np.ceil((hi - lo) / h).astype(int) + 1
+        g = np.stack(np.meshgrid(*[lo[i] + h * np.arange(shape[i]) for i in range(3)], indexing='ij'), -1).reshape(-1, 3)
+        sdf = np.empty(len(g))
+        P2 = np.sum(P * P, 1)
+        for i in range(0, len(g), 500):
+            q = g[i:i + 500]
+            d2 = np.sum(q * q, 1)[:, None] + P2[None] - 2 * q @ P.T
+            sdf[i:i + 500] = np.sqrt(np.maximum(d2.min(1), 0))
+        inside = np.zeros(len(g), bool)
+        for solid in solids:
+            inside |= solid.inside(g)
+        sdf = np.where(inside, -sdf, sdf).reshape(shape)
+        grad = np.stack(np.gradient(sdf, h), -1)
+        self.grid = np.concatenate([sdf[..., None], grad], -1)
+        self.lo, self.h, self.shape = lo, h, shape
+        # Arm test points: sleeves (shirt verts under the forearm) and hands without fingers, in bone-local space.
+        self.points = {}
+        hands = _mesh(hands_mesh, 1)
+        sleeves = [_mesh(m, 1) for m in meshes]
+        for s in 'lr':
+            pts = []
+            for bone in ('lowerarm_' + s, 'hand_' + s):
+                own = [mm[0][(mm[1] == bone) & ~mm[2]] for mm in sleeves + [hands]]
+                own = np.concatenate(own) if own else np.zeros((0, 3))
+                if len(own) == 0:
+                    continue
+                pts.append((bone, own))
+            allp = np.concatenate([p for _, p in pts])
+            pick = _farthest(allp, CLIP_TEST_POINTS)
+            bounds = np.cumsum([0] + [len(p) for _, p in pts])
+            self.points[s] = []
+            for k, (bone, p) in enumerate(pts):
+                sel = pick[(pick >= bounds[k]) & (pick < bounds[k + 1])] - bounds[k]
+                q, t = self.ref[bone]
+                R = _q2m(q)
+                self.points[s].append((bone, (p[sel] - t) @ R))   # R^T (p - t), row-wise
+        print('  body: %d clothing vertices, SDF %dx%dx%d at %.1f cm; %d + %d arm test points' % (
+            self.surface, shape[0], shape[1], shape[2], h, sum(len(p) for _, p in self.points['l']),
+            sum(len(p) for _, p in self.points['r'])))
+
+    def lookup(self, p):
+        """Trilinear SDF value and gradient at bind-pose points (M, 3); far outside the grid counts as clear."""
+        np = _np()
+        f = (p - self.lo) / self.h
+        i0 = np.floor(f).astype(int)
+        inside = np.all((i0 >= 0) & (i0 < self.shape - 1), 1)
+        i0 = np.clip(i0, 0, self.shape - 2)
+        t = np.clip(f - i0, 0, 1)
+        out = np.zeros((len(p), 4))
+        for dx in (0, 1):
+            wx = t[:, 0] if dx else 1 - t[:, 0]
+            for dy in (0, 1):
+                wy = t[:, 1] if dy else 1 - t[:, 1]
+                for dz in (0, 1):
+                    wz = t[:, 2] if dz else 1 - t[:, 2]
+                    out += (wx * wy * wz)[:, None] * self.grid[i0[:, 0] + dx, i0[:, 1] + dy, i0[:, 2] + dz]
+        out[~inside] = (99.0, 0, 0, 0)
+        return out[:, 0], out[:, 1:]
+
+    def query(self, frames, pts):
+        """Signed distance, outward direction (SDF gradient) and the horizontal direction away from the spine (its
+        line carried on straight down below the pelvis) for posed points (K, N, 3) at the frames' torso pose."""
+        np = _np()
+        K, N = pts.shape[:2]
+        dists = np.stack([_seg_dist(pts, frames[a][1], frames[b][1])[0] for a, b in _UNPOSE], -1)   # K, N, U
+        order = np.argsort(dists, -1)[..., :2]
+        pelvis = frames['pelvis'][1]
+        spine = [(pelvis - np.array([0.0, 0.0, 100.0]), pelvis), (pelvis, frames['spine_02'][1]),
+                 (frames['spine_02'][1], frames['spine_04'][1]), (frames['spine_04'][1], frames['neck_01'][1])]
+        best, axis_pt = None, None
+        for a, b in spine:
+            d, c = _seg_dist(pts, a, b)
+            if best is None:
+                best, axis_pt = d, c
+            else:
+                closer = d < best
+                best = np.where(closer, d, best)
+                axis_pt = np.where(closer[..., None], c, axis_pt)
+        out = (pts - axis_pt) * np.array([1.0, 1.0, 0.0])
+        flat = np.linalg.norm(out, axis=-1) < 1e-3
+        out[flat] = (0.0, 1.0, 0.0)          # on the axis itself: forward
+        radial = _unit(out)
+        dd = np.take_along_axis(dists, order, -1)
+        w = np.exp(-(dd / 8.0) ** 2) + 1e-6
+        w /= w.sum(-1, keepdims=True)
+        sdf = np.zeros((K, N))
+        grad = np.zeros((K, N, 3))
+        # Per unpose bone: bind = Rref Rt^T (p - tt) + tref; the gradient goes back with Rt Rref^T.
+        mats = []
+        for a, _ in _UNPOSE:
+            Rt = _q2m(frames[a][0])
+            Rr = _q2m(self.ref[a][0])
+            mats.append((Rt, frames[a][1], Rr, self.ref[a][1]))
+        for slot in range(2):
+            idx = order[..., slot]
+            for u, (Rt, tt, Rr, tr) in enumerate(mats):
+                m = idx == u
+                if not m.any():
+                    continue
+                kk = np.nonzero(m)[0]
+                local = np.einsum('kji,kj->ki', Rt[kk], pts[m] - tt[kk])        # Rt^T (p - tt)
+                bind = local @ Rr.T + tr
+                s, g = self.lookup(bind)
+                g = np.einsum('kij,kj->ki', Rt[kk], g @ Rr)                     # Rt Rr^T g
+                ww = w[..., slot][m]
+                sdf[m] += ww * s
+                grad[m] += ww[:, None] * g
+        return sdf, _unit(grad), radial
+
+
+def _farthest(p, n):
+    """Indices of n points spread over p (farthest point sampling)."""
+    np = _np()
+    if len(p) <= n:
+        return np.arange(len(p))
+    pick = [0]
+    d = np.linalg.norm(p - p[0], axis=1)
+    for _ in range(n - 1):
+        pick.append(int(np.argmax(d)))
+        d = np.minimum(d, np.linalg.norm(p - p[pick[-1]], axis=1))
+    return np.array(sorted(pick))
+
+
+def _body():
+    avatar = _level_actor(AVATAR_LABEL)
+    if avatar is None:
+        raise RuntimeError('No %s in the open level; open Main first' % AVATAR_LABEL)
+    comps = {c.get_name(): c.get_editor_property('skinned_asset').get_path_name()
+             for c in avatar.get_components_by_class(unreal.SkeletalMeshComponent)}
+    key = tuple(comps.get(n) for n in AVATAR_PARTS + ('Body',))
+    if key not in _body_cache:
+        _body_cache.clear()
+        _body_cache[key] = _Body(avatar)
+    return _body_cache[key]
+
+
+def _frames(anim):
+    """Component-space rotation (K, 4) and translation (K, 3) per bone in _POSE_BONES, and local transforms of the
+    arm bones, for every key of the part, as the engine evaluates it on Vivian."""
+    np = _np()
+    opts = unreal.AnimPoseEvaluationOptions()
+    opts.set_editor_property('evaluation_type', unreal.AnimDataEvalType.RAW)
+    opts.set_editor_property('optional_skeletal_mesh', unreal.load_asset(TARGET_MESH))
+    W, Lc = unreal.AnimPoseSpaces.WORLD, unreal.AnimPoseSpaces.LOCAL
+    arm = [b for s in 'lr' for b in _ARMS[s][1:]]
+    keys = AL.get_num_frames(anim) + 1
+    cs = np.empty((keys, len(_POSE_BONES), 7))
+    loc = np.empty((keys, len(arm), 10))
+    for f in range(keys):
+        pose = APE.get_anim_pose_at_frame(anim, f, opts)
+        for j, b in enumerate(_POSE_BONES):
+            x = APE.get_bone_pose(pose, b, W)
+            q, t = x.rotation, x.translation
+            cs[f, j] = (q.x, q.y, q.z, q.w, t.x, t.y, t.z)
+        for j, b in enumerate(arm):
+            x = APE.get_bone_pose(pose, b, Lc)
+            q, t, s = x.rotation, x.translation, x.scale3d
+            loc[f, j] = (q.x, q.y, q.z, q.w, t.x, t.y, t.z, s.x, s.y, s.z)
+    out = {b: (cs[:, j, :4], cs[:, j, 4:]) for j, b in enumerate(_POSE_BONES)}
+    out['_local'] = {b: (loc[:, j, :4], loc[:, j, 4:7], loc[:, j, 7:]) for j, b in enumerate(arm)}
+    out['_fps'] = round(AL.get_num_frames(anim) / anim.get_play_length())
+    return out
+
+
+def _arm_cache(anim):
+    folder, name = anim.get_path_name().split('.')[0].rsplit('/', 1)
+    take = folder.rsplit('/', 1)[1]
+    d = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir()), 'Rokoko', take)
+    return os.path.join(d, '%s_arms_before_fix.npz' % name)
+
+
+def _chain(frames, side, local_rot):
+    """Component-space rotation matrices and positions of upperarm, lowerarm and hand, rebuilt from the clavicle's
+    pose and the given local rotations (with the part's own local translations)."""
+    np = _np()
+    cl, ua, la, ha = _ARMS[side]
+    R = _q2m(frames[cl][0])
+    t = frames[cl][1]
+    out = []
+    for b in (ua, la, ha):
+        Rl = _q2m(local_rot[b])
+        tl = frames['_local'][b][1]
+        t = np.einsum('kij,kj->ki', R, tl) + t
+        R = R @ Rl
+        out.append((R, t))
+    return out
+
+
+def _solve(chain, Dw, De):
+    """Two-bone IK: move the wrist by Dw and lean the elbow towards its own position + De, keeping bone lengths, the
+    elbow a hinge and the hand's world rotation. Returns the new (rotation, position) of upperarm, lowerarm, hand."""
+    np = _np()
+    (Rua, S), (Rla, E0), (Rh, W0) = chain
+    L1 = np.linalg.norm(E0 - S, axis=1)
+    L2 = np.linalg.norm(W0 - E0, axis=1)
+    T = W0 + Dw
+    st = T - S
+    d = np.clip(np.linalg.norm(st, axis=1), np.abs(L1 - L2) + 0.1, (L1 + L2) * 0.9995)
+    u = _unit(st)
+    T = S + u * d[:, None]
+    a = (L1 ** 2 - L2 ** 2 + d ** 2) / (2 * d)
+    hgt = np.sqrt(np.maximum(L1 ** 2 - a ** 2, 0))
+    pole = (E0 + De) - S
+    v = pole - np.sum(pole * u, 1)[:, None] * u
+    v0 = (E0 - S) - np.sum((E0 - S) * u, 1)[:, None] * u
+    v = np.where(np.linalg.norm(v, axis=1)[:, None] > 1e-3, v, v0)
+    E = S + a[:, None] * u + hgt[:, None] * _unit(v)
+    # Upper arm: map the old (arm direction, hinge axis) frame onto the new one, so the elbow stays a hinge.
+    x0, x1 = _unit(E0 - S), _unit(E - S)
+    c0, c1 = np.cross(x0, W0 - E0), np.cross(x1, T - E)
+    n0, n1 = _unit(c0), _unit(c1)
+    # |c| = forearm length x sin(elbow bend): below ~3 degrees the hinge axis is noise, so turn by the shortest arc.
+    hinge = (np.linalg.norm(c0, axis=1) > 0.05 * L2) & (np.linalg.norm(c1, axis=1) > 0.05 * L2) & (np.sum(n0 * n1, 1) > 0.5)
+    B0 = np.stack([x0, n0, np.cross(x0, n0)], -1)
+    B1 = np.stack([x1, n1, np.cross(x1, n1)], -1)
+    Q1 = np.where(hinge[:, None, None], B1 @ np.transpose(B0, (0, 2, 1)), _arc(x0, x1))
+    f0 = _unit(np.einsum('kij,kj->ki', Q1, W0 - E0))
+    f1 = _unit(T - E)
+    Q2 = _arc(f0, f1)
+    return [(Q1 @ Rua, S), (Q2 @ Q1 @ Rla, E), (Rh, T)]
+
+
+def _contacts(body, frames, side, arm):
+    """Per frame and test point: penetration (cm past CLIP_MARGIN), outward directions (surface normal, away from
+    the body axis) and where along the forearm the point is (0 elbow, 1 wrist)."""
+    np = _np()
+    (_, _), (Rla, E), (Rh, W) = arm
+    pts = []
+    for bone, loc in body.points[side]:
+        R, t = (Rla, E) if bone.startswith('lowerarm') else (Rh, W)
+        pts.append(np.einsum('kij,nj->kni', R, loc) + t[:, None, :])
+    pts = np.concatenate(pts, 1)
+    sdf, grad, radial = body.query(frames, pts)
+    ew = (W - E)[:, None, :]
+    s = np.clip(np.sum((pts - E[:, None, :]) * ew, -1) / np.maximum(np.sum(ew * ew, -1), 1e-9), 0, 1)
+    return CLIP_MARGIN - sdf, grad, radial, s
+
+
+def _depth(body, frames, side, arm, chunk=2000):
+    """Deepest penetration of the arm into the clothing per frame (cm, <= 0 means clear)."""
+    np = _np()
+    K = len(arm[0][1])
+    out = np.empty(K)
+    for i in range(0, K, chunk):
+        sl = slice(i, i + chunk)
+        sub = {b: (frames[b][0][sl], frames[b][1][sl]) for b in _POSE_BONES}
+        pen = _contacts(body, sub, side, [(R[sl], t[sl]) for R, t in arm])[0]
+        out[sl] = pen.max(1) - CLIP_MARGIN
+    return out
+
+
+def _pushes(body, frames, side, arm, chunk=2000):
+    """Wrist and elbow displacements that would clear each frame's penetrations (zero where clear)."""
+    np = _np()
+    K = len(arm[0][1])
+    Dw, De, deep = np.zeros((K, 3)), np.zeros((K, 3)), np.zeros(K)
+    for i in range(0, K, chunk):
+        sl = slice(i, i + chunk)
+        sub = {b: (frames[b][0][sl], frames[b][1][sl]) for b in _POSE_BONES}
+        pen, grad, radial, s = _contacts(body, sub, side, [(R[sl], t[sl]) for R, t in arm])
+        pen = np.maximum(pen, 0)
+        # Near the surface push along its normal; deeper in, where the nearest surface can be anywhere (a hand deep in
+        # the pelvis is "nearest" to the gap between the thighs), push straight away from the spine instead. Not
+        # from a thigh: a hand at the hip joint sits inside the thigh's axis, and away from it is towards the midline.
+        # And mostly sideways or forward: an arm sunk into the hip should move out, not be lifted.
+        deep_w = np.clip(pen / 3.0, 0, 1)[..., None]
+        dirn = _unit(_unit((1 - deep_w) * grad + deep_w * radial) * np.array([1.0, 1.0, CLIP_VERTICAL]))
+        along = (1 - deep_w[..., 0]) * np.sum(dirn * grad, -1) + deep_w[..., 0]
+        push = (pen / np.maximum(along, 0.5))[..., None] * dirn
+        # A point at s along the forearm moves by (1-s) De + s Dw; scale so the deepest point moves by its push.
+        k = 1.0 / ((1 - s) ** 2 + s ** 2)
+        cw = (k * s)[..., None] * push
+        ce = (k * (1 - s))[..., None] * push
+        jw = np.argmax(np.linalg.norm(cw, axis=-1), 1)
+        je = np.argmax(np.linalg.norm(ce, axis=-1), 1)
+        r = np.arange(len(jw))
+        Dw[sl], De[sl], deep[sl] = cw[r, jw], ce[r, je], pen.max(1)
+    return Dw, De, deep
+
+
+def _hold(x, fps):
+    """For each frame, the index of the largest value within CLIP_HOLD either side, and that value."""
+    np = _np()
+    h = max(1, int(round(CLIP_HOLD * fps)))
+    win = np.lib.stride_tricks.sliding_window_view(np.pad(x, (h, h), constant_values=-np.inf), 2 * h + 1)
+    j = np.clip(np.argmax(win, 1) + np.arange(len(x)) - h, 0, len(x) - 1)
+    return j, win.max(1)
+
+
+def _spread(D, fps):
+    """Hold each push over CLIP_HOLD either side (the largest push in the window wins), then ease it."""
+    np = _np()
+    j, top = _hold(np.linalg.norm(D, axis=1), fps)
+    held = np.where((top > 0)[:, None], D[j], 0)
+    return _gauss(held, CLIP_EASE * fps)
+
+
+def _cap(D, limit):
+    """Shorten the displacements D (K, 3) to at most limit (K,) cm."""
+    np = _np()
+    n = np.linalg.norm(D, axis=1)
+    return D * np.minimum(1.0, limit / np.maximum(n, 1e-9))[:, None]
+
+
+def _hand_gap_stats(before, after, near=12.0):
+    """How the fix changed the distance between the wrists where they were close (chains by side, before and after)."""
+    np = _np()
+    g0 = np.linalg.norm(before['l'][2][1] - before['r'][2][1], axis=1)
+    g1 = np.linalg.norm(after['l'][2][1] - after['r'][2][1], axis=1)
+    close = g0 < near
+    if not close.any():
+        return 'wrists never within %.0f cm' % near
+    d = np.abs(g1 - g0)[close]
+    return 'wrists within %.0f cm in %.1f%% of frames; there the gap changed >1 cm in %.1f%%, >3 cm in %.1f%%, at most %.1f cm' % (
+        near, 100 * close.mean(), 100 * np.mean(d > 1), 100 * np.mean(d > 3), d.max())
+
+
+def _stats(depth, fps):
+    np = _np()
+    i = int(np.argmax(depth))
+    return '>1 cm %4.1f%%, >3 cm %4.1f%%, >6 cm %4.1f%%, deepest %4.1f cm at %.1f s' % (
+        100 * np.mean(depth > 1), 100 * np.mean(depth > 3), 100 * np.mean(depth > 6), max(0.0, depth[i]), i / fps)
+
+
+def measure_clipping(anim, frames=None):
+    """Print and return how deep each forearm/hand goes into Vivian's clothing, per frame."""
+    np = _np()
+    body = _body()
+    frames = frames or _frames(anim)
+    fps = frames['_fps']
+    out = {}
+    for s in 'lr':
+        local = {b: frames['_local'][b][0] for b in _ARMS[s][1:]}
+        out[s] = _depth(body, frames, s, _chain(frames, s, local))
+        print('  %s %s arm: %s' % (anim.get_name(), 'left' if s == 'l' else 'right', _stats(out[s], fps)))
+    return out
+
+
+def _common_push(a, b):
+    """Per frame, the shortest displacement that goes at least as far as push a in a's direction and as far as push b
+    in b's (a, b: (K, 3)). Moving both wrists by it clears both and keeps the hands where they were relative to each
+    other. Two pushes out of the chest, one to the left and one to the right, give one push forward."""
+    np = _np()
+    na, nb = np.linalg.norm(a, axis=1), np.linalg.norm(b, axis=1)
+    ua, ub = _unit(a), _unit(b)
+    # One push alone is enough when it also covers the other (always so when the other is zero).
+    a_ok = np.sum(a * ub, 1) >= nb - 1e-6
+    b_ok = np.sum(b * ua, 1) >= na - 1e-6
+    pick_a = a_ok & (~b_ok | (na <= nb))
+    pick_b = b_ok & ~pick_a
+    # Otherwise both are met exactly: D = x ua + y ub with D.ua = na and D.ub = nb. Nearly opposite pushes would need
+    # a huge D; the clamp keeps it finite and _cap shortens it.
+    c = np.sum(ua * ub, 1)
+    det = np.maximum(1 - c * c, 0.05)
+    x, y = (na - c * nb) / det, (nb - c * na) / det
+    D = x[:, None] * ua + y[:, None] * ub
+    return np.where(pick_a[:, None], a, np.where(pick_b[:, None], b, D))
+
+
+def _fix_arms(body, frames, chains, iterations=CLIP_ITERATIONS):
+    """Solve both arms together. chains: {side: (rotation, position) chain}. Returns {side: (depth per frame before,
+    after, new chain)} and how far the two wrists were coupled per frame (0 independent, 1 one shared push)."""
+    np = _np()
+    fps = frames['_fps']
+    before = {s: _depth(body, frames, s, chains[s]) for s in 'lr'}
+    K = len(before['l'])
+    # No frame's wrist or elbow moves further than the deepest clipping around it plus a little: a push that the
+    # arm cannot follow (out of reach) must not keep growing.
+    limit = {s: _gauss(_hold(np.maximum(before[s], 0), fps)[1], CLIP_EASE * fps) + CLIP_SLACK for s in 'lr'}
+    # Wrists close together (a two-handed sign, hands touching or crossing) share one push, so the sign keeps its
+    # shape; each arm pushed out of the body on its own would spread them apart, left hand left and right hand right.
+    lo, hi = CLIP_COUPLE
+    couple = np.clip((hi - np.linalg.norm(chains['l'][2][1] - chains['r'][2][1], axis=1)) / max(hi - lo, 1e-6), 0, 1)
+    shared = np.maximum(limit['l'], limit['r'])
+    for s in 'lr':
+        limit[s] = limit[s] + couple * (shared - limit[s])
+    Dw = {s: np.zeros((K, 3)) for s in 'lr'}
+    De = {s: np.zeros((K, 3)) for s in 'lr'}
+    arm = dict(chains)
+    for _ in range(iterations):
+        p = {s: _pushes(body, frames, s, arm[s]) for s in 'lr'}
+        if max(p[s][2].max() for s in 'lr') < 0.25:
+            break
+        common = _common_push(p['l'][0], p['r'][0])
+        for s in 'lr':
+            rw = p[s][0] + couple[:, None] * (common - p[s][0])
+            Dw[s] = _cap(Dw[s] + _spread(rw * 1.1, fps), limit[s])
+            De[s] = _cap(De[s] + _spread(p[s][1] * 1.1, fps), limit[s])
+            arm[s] = _solve(chains[s], Dw[s], De[s])
+    return {s: (before[s], _depth(body, frames, s, arm[s]), arm[s]) for s in 'lr'}, couple
+
+
+def fix_clipping(anim, iterations=CLIP_ITERATIONS, write=True):
+    """Keep the forearms and hands out of Vivian's clothing (see the notes above). Starts from the arm tracks saved
+    before the first fix, so it is safe to run again; unfix_clipping restores them. write=False only reports."""
+    np = _np()
+    body = _body()
+    frames = _frames(anim)
+    fps = frames['_fps']
+    cache = _arm_cache(anim)
+    arm_bones = [b for s in 'lr' for b in _ARMS[s][1:]]
+    if os.path.exists(cache):
+        saved = np.load(cache)
+        orig = {b: saved[b] for b in arm_bones}
+        if len(orig[arm_bones[0]]) != len(frames[arm_bones[0]][0]):
+            raise RuntimeError('%s does not match %s (re-retargeted?); delete it to start from the current arms' % (cache, anim.get_name()))
+    else:
+        orig = {b: frames['_local'][b][0].copy() for b in arm_bones}
+        if write:
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            np.savez_compressed(cache, **orig)
+    new_local = {}
+    chains = {s: _chain(frames, s, {b: orig[b] for b in _ARMS[s][1:]}) for s in 'lr'}
+    res, _ = _fix_arms(body, frames, chains, iterations)
+    for s in 'lr':
+        chain = chains[s]
+        before, after, arm = res[s]
+        moved = np.linalg.norm(arm[2][1] - chain[2][1], axis=1)
+        print('  %s %s arm, before: %s' % (anim.get_name(), 'left' if s == 'l' else 'right', _stats(before, fps)))
+        print('  %s %s arm, after:  %s; wrist moved in %.0f%% of frames, at most %.1f cm' % (
+            anim.get_name(), 'left' if s == 'l' else 'right', _stats(after, fps), 100 * np.mean(moved > 0.1), moved.max()))
+        # Back to local rotations: upperarm under the clavicle, lowerarm under the upperarm, hand under the lowerarm.
+        Rcl = _q2m(frames[_ARMS[s][0]][0])
+        parents = [Rcl, arm[0][0], arm[1][0]]
+        for b, (R, _), P in zip(_ARMS[s][1:], arm, parents):
+            new_local[b] = _m2q(np.transpose(P, (0, 2, 1)) @ R)
+    print('  %s two-handed frames: %s' % (anim.get_name(), _hand_gap_stats(chains, {s: res[s][2] for s in 'lr'})))
+    if write:
+        _write_arms(anim, frames, new_local, 'Rokoko arm clipping fix')
+    return new_local
+
+
+def _write_arms(anim, frames, rot, label):
+    ctrl = anim.get_editor_property('controller')
+    ctrl.open_bracket(label, False)
+    for b, q in rot.items():
+        _, t, s = frames['_local'][b]
+        ctrl.set_bone_track_keys(b, [unreal.Vector(*v) for v in t.tolist()], [unreal.Quat(*v) for v in q.tolist()],
+                                 [unreal.Vector(*v) for v in s.tolist()], False)
+    ctrl.close_bracket(False)
+    eal.save_loaded_asset(anim)
+
+
+def unfix_clipping(anim):
+    """Put back the arm tracks from before the first fix_clipping."""
+    np = _np()
+    cache = _arm_cache(anim)
+    if not os.path.exists(cache):
+        print('  %s: no saved arms, nothing to undo' % anim.get_name())
+        return
+    saved = np.load(cache)
+    _write_arms(anim, _frames(anim), {b: saved[b] for b in saved.files}, 'Rokoko arm clipping undo')
+    print('  %s: arms restored from %s' % (anim.get_name(), cache))
+
+
+def fix(take, face=True, clipping=True):
+    """Apply fix_face and fix_clipping to every part of a take that has already been run."""
+    anims = _take_anims(take)
+    if not anims:
+        raise RuntimeError('No A_%s_PartN in %s' % (take, _folder(take)))
+    for a in anims:
+        if face:
+            fix_face(a)
+        if clipping:
+            fix_clipping(a)
+    return anims
 
 
 def _level_actor(label):
@@ -581,8 +1431,9 @@ def _open(seq):
     lse.set_current_time(0)
 
 
-def run(take, files=None, folder=None, blend=BLEND, replace=False, lesson=None):
-    """lesson: the YouTube ID of the lesson the take interprets; adds its audio and subtitles and syncs the parts."""
+def run(take, files=None, folder=None, blend=BLEND, replace=False, lesson=None, fixes=True):
+    """lesson: the YouTube ID of the lesson the take interprets; adds its audio and subtitles and syncs the parts.
+    fixes: clean up the face curves and keep the arms out of her clothing (fix_face, fix_clipping)."""
     files = files or find_parts(take, folder)
     if eal.does_directory_exist(_folder(take)) and eal.list_assets(_folder(take), recursive=True):
         if not replace:
@@ -596,7 +1447,7 @@ def run(take, files=None, folder=None, blend=BLEND, replace=False, lesson=None):
             if p.split('.')[0] != seq_path:
                 eal.delete_asset(p)
     print('rokoko_take %s: %d part(s)' % (take, len(files)))
-    with unreal.ScopedSlowTask(5, 'Rokoko take %s' % take) as task:
+    with unreal.ScopedSlowTask(6, 'Rokoko take %s' % take) as task:
         task.make_dialog()
         task.enter_progress_frame(1, 'Importing FBX')
         mesh, raw = import_parts(take, files)
@@ -604,9 +1455,18 @@ def run(take, files=None, folder=None, blend=BLEND, replace=False, lesson=None):
         rtg = make_retargeter(take, mesh)
         task.enter_progress_frame(1, 'Retargeting to Vivian')
         anims = retarget(take, raw, mesh, rtg)
+        for a in anims:
+            # Arms saved by an earlier fix_clipping belong to the old retarget.
+            if os.path.exists(_arm_cache(a)):
+                os.remove(_arm_cache(a))
         task.enter_progress_frame(1, 'Recentring and facing the camera')
         for a in anims:
             fix_root(a)
+        task.enter_progress_frame(1, 'Face clean-up and arm clipping' if fixes else 'Skipping fixes')
+        if fixes:
+            for a in anims:
+                fix_face(a)
+                fix_clipping(a)
         task.enter_progress_frame(1, 'Building the sequence' + (' on the lesson clock' if lesson else ''))
         if lesson:
             les = load_lesson(take, lesson)
@@ -703,6 +1563,7 @@ def _main(argv):
         print(__doc__)
         return
     take, files, folder, blend, replace, lesson, resync = argv[0], [], None, BLEND, False, None, False
+    fix_only, fixes = False, True
     i = 1
     while i < len(argv):
         a = argv[i]
@@ -716,15 +1577,21 @@ def _main(argv):
             replace, i = True, i + 1
         elif a == '--resync':
             resync, i = True, i + 1
+        elif a == '--fix':
+            fix_only, i = True, i + 1
+        elif a == '--no-fix':
+            fixes, i = False, i + 1
         else:
             files.append(a)
             i += 1
-    if resync:
+    if fix_only:
+        fix(take)
+    elif resync:
         if not lesson:
             raise RuntimeError('--resync needs --lesson <YouTube ID>')
         add_lesson(take, lesson, blend=blend)
     else:
-        run(take, files or None, folder, blend, replace, lesson)
+        run(take, files or None, folder, blend, replace, lesson, fixes)
 
 
 if __name__ == '__main__':
