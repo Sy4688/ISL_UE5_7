@@ -342,7 +342,7 @@ All game logic is C++ in `Source/ISL_UE5_7/`. On 2026-10-28 it was ported from B
   - Each sign start is logged as `LogISL: ... sign 'x' start-end s of AM_x at xN ..., waited N s`.
   - Python in the MCP only runs in edit mode, not PIE. `CallInEditor` functions are reached with `actor.call_method('ExportSignDurations')`.
 - Live Coding (`LiveCoding.Compile` console command, with PIE stopped) handles .cpp-only changes without restarting the editor.
-- Git: work is on `demo-app` (`main` is the initial commit). `.uasset`/`.umap`/`.dna` and media go through Git LFS (about 5 GB with history; GitHub Free includes 10 GB of LFS storage and 10 GB of download bandwidth a month).
+- Git: work is on `demo-app` (`main` is the initial commit). `.uasset`/`.umap`/`.dna` and media go through Git LFS. The first push uploaded 7.8 GB of LFS objects (1,759 files, ~70 min). GitHub Free includes 10 GB of LFS storage and 10 GB of download bandwidth a month, so about 2 GB is left: big new assets (another take is ~200 MB) need watching. Without a payment method, pushes of new LFS files stop at the limit.
   - Remote: `origin` = github.com/PaulAndrew7/ISL_UE5_7 (private, created 2026-11-24 at the user's request). Both branches are pushed.
 
 ## Demo app (packaged build, added 2026-10-29)
