@@ -18,6 +18,18 @@ The user is new to Unreal. Pick the Unreal approach yourself, explain it in plai
   - Before/after frames (60, 100, 140, 185, 199, 250 s) against the user's 7 Nov render `LS_Video7_Take.mp4`: `Saved/MovieRenders/cmp_1124/compare_sheet.png`. Forearms no longer sink into the shirt.
   - At 140 s her right elbow is lifted to shoulder height to keep the forearm out of her chest (the elbow pass's 54° swing). It looked deliberate; the user should judge it.
 
+**Unadjusted version for comparison** (user request, 2026-11-24, after watching the fixed render: "i still see a lot of clipping, keep this version, another version that uses the export from rokoko directly with no adjustments at all"):
+- `/Game/Rokoko/Video7/Raw/A_Video7_Part1_Raw`, `_Part2_Raw` and `LS_Video7_Take_Raw`, made by `Saved/Temp/make_raw.py`.
+  - The arms are the saved originals from the npz, and the face curves are the Rokoko import's.
+  - Only `fix_root` stays (her spot and facing). Without it she would stand 1.3 m off to the side, turned 68° away from the camera.
+  - The fixed parts and `LS_Video7_Take` are untouched. The Raw assets are not committed.
+- Rendered with `render('Video7', 0, 295.55, sequence=…/LS_Video7_Take_Raw, name='Video7_raw')` into `Saved/MovieRenders/Video7_raw/`.
+- Both videos are in the user's Downloads:
+  - `Rokoko Video7 - Learn Subject Pronouns + Not (720p30).mp4` (fixed);
+  - `… (raw Rokoko, no fixes, 720p30).mp4`.
+- Both were also sent to the user as 27 MB viewing copies (SendUserFile's limit is 30 MB).
+- **Open:** the user still sees "a lot of clipping" in the fixed version. Ask them where (times), and compare those frames in the two videos.
+
 **The user's rules, as they now stand:**
 - Hand movement comes first: this is sign language.
 - Hands and fingers must never be inside her body (her neck included).
@@ -87,7 +99,7 @@ The user is new to Unreal. Pick the Unreal approach yourself, explain it in plai
    - Claude's tools can't upload it: the Drive connector passes content inline, and the Chrome extension's file upload is capped at 10 MB. The user doesn't want Google Drive for desktop.
    - Stopping Play during a render cancels it, and no MP4 gets made.
 2. Optional (plan stage 7, step 6): a saved Movie Render Queue preset for 720p30, so the user's own renders default to it.
-3. Commit when the user asks: `rokoko_take.py`, both parts, `LS_Video7_Take`, CLAUDE.md. `Tools/PackageDemo.ps1` holds the user's own uncommitted edit: leave it out.
+- **Committed and pushed** (2026-11-24): `4841e96` (this fix, both parts, the sequence, CLAUDE.md) and `caae217` (`PackageDemo.ps1`: the zip unzips to `SignSaathi\`). That script change came from an earlier Claude session, not from the user. The full-take video was also copied to the user's Downloads (`Rokoko Video7 - Learn Subject Pronouns + Not (720p30).mp4`).
 
 ## Clipping and face fixes: history (2026-11-03 to 11-16)
 
@@ -146,7 +158,7 @@ The user is new to Unreal. Pick the Unreal approach yourself, explain it in plai
 
 ## Session of 2026-10-30
 
-**Done:** a Rokoko capture of Video 7 retargeted to Vivian as one take, a studio set in Main, and a pipeline for future takes. Committed on `demo-app`. `Tools/PackageDemo.ps1` holds the user's own uncommitted edit, left out on purpose.
+**Done:** a Rokoko capture of Video 7 retargeted to Vivian as one take, a studio set in Main, and a pipeline for future takes. Committed on `demo-app`.
 - **Source:** `Video7_ue5.fbx` (part 1, 272.1 s) and `Video7_PART2_ue5.fbx` (part 2, 51.65 s) from Rokoko Studio.
   - UE5-mannequin skeleton, 60 fps: body, fingers and 52 ARKit face curves.
   - "Video7" is **"Learn Subject Pronouns + Not" (`aN1dAHdHsLg`)**, index 7 in the YouTube playlist. The user names takes by playlist index, which is one more than the Dataset numbering: it is line 6 of `Video Links.txt`, `Dataset/SRT Files/06 - ….srt`, and `Dataset/Videos/… [aN1dAHdHsLg].mp4` (316.8 s).
@@ -330,7 +342,8 @@ All game logic is C++ in `Source/ISL_UE5_7/`. On 2026-10-28 it was ported from B
   - Each sign start is logged as `LogISL: ... sign 'x' start-end s of AM_x at xN ..., waited N s`.
   - Python in the MCP only runs in edit mode, not PIE. `CallInEditor` functions are reached with `actor.call_method('ExportSignDurations')`.
 - Live Coding (`LiveCoding.Compile` console command, with PIE stopped) handles .cpp-only changes without restarting the editor.
-- Git: repo on `main`. `.uasset`/`.umap`/`.dna` and media go through Git LFS (about 3.7 GB, more than GitHub's free LFS quota). There is no remote yet.
+- Git: work is on `demo-app` (`main` is the initial commit). `.uasset`/`.umap`/`.dna` and media go through Git LFS (about 5 GB with history; GitHub Free includes 10 GB of LFS storage and 10 GB of download bandwidth a month).
+  - Remote: `origin` = github.com/PaulAndrew7/ISL_UE5_7 (private, created 2026-11-24 at the user's request). Both branches are pushed.
 
 ## Demo app (packaged build, added 2026-10-29)
 

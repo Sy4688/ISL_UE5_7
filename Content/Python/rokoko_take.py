@@ -2077,7 +2077,7 @@ def _encode_mp4(executor, success):
            '-i', os.path.join(s['out_dir'], '%s_%%04d.png' % s['take'])]
     # The lesson audio from add_lesson, cut to the rendered range, so the sync can be checked in the video.
     wav = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir()), 'Temp', 'rokoko_take',
-                       'SW_%s_Lesson.wav' % s['take'])
+                       'SW_%s_Lesson.wav' % s.get('lesson', s['take']))
     if os.path.exists(wav):
         cmd += ['-ss', '%.3f' % s['start_s'], '-i', wav, '-c:a', 'aac', '-b:a', '160k', '-shortest']
     cmd += ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '16', mp4]
@@ -2086,13 +2086,17 @@ def _encode_mp4(executor, success):
     unreal.log('rokoko_take: encoding %s' % mp4)
 
 
-def render(take, start_s=None, end_s=None, out_dir=None, temporal_samples=8, mp4=True, resolution=(1280, 720), fps=30):
+def render(take, start_s=None, end_s=None, out_dir=None, temporal_samples=8, mp4=True, resolution=(1280, 720), fps=30,
+           sequence=None, name=None):
     """Render the take to PNG frames with Movie Render Queue (runs a Play In Editor session). 1280x720 at 30 fps by
     default, about 4x quicker than the take's own 60 fps at 1920x1080 (resolution=(1920, 1080), fps=None).
 
-    With mp4=True and ffmpeg installed, <take>.mp4 is encoded next to the frames once the render finishes.
+    With mp4=True and ffmpeg installed, <name>.mp4 is encoded next to the frames once the render finishes, with the
+    take's lesson audio. sequence renders another sequence than LS_<take>_Take (a copy of it, say); name (default the
+    take's) names the frames and the MP4.
     """
-    seq_path = '%s/LS_%s_Take' % (_folder(take), take)
+    seq_path = sequence or '%s/LS_%s_Take' % (_folder(take), take)
+    lesson, take = take, name or take
     seq = unreal.load_asset(seq_path)
     seq_fps = seq.get_display_rate().numerator
     fps = fps or seq_fps
@@ -2126,7 +2130,7 @@ def render(take, start_s=None, end_s=None, out_dir=None, temporal_samples=8, mp4
     aa.engine_warm_up_count = 60
     aa.render_warm_up_count = 30
     _render_state.clear()
-    _render_state.update(take=take, out_dir=out_dir, fps=fps, start_s=start_s or 0.0)
+    _render_state.update(take=take, lesson=lesson, out_dir=out_dir, fps=fps, start_s=start_s or 0.0)
     executor = sub.render_queue_with_executor(unreal.MoviePipelinePIEExecutor)
     if mp4:
         _render_state['executor'] = executor
