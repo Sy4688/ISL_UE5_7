@@ -63,7 +63,15 @@ Write-Host ("Packaged {0:N2} GB to {1}" -f $Size, $AppDir)
 if ($Zip) {
     $ZipPath = Join-Path $Packaged 'SignSaathi-Windows.zip'
     if (Test-Path $ZipPath) { Remove-Item $ZipPath }
-    # tar ships with Windows 10+ and zips much faster than Compress-Archive.
-    tar -a -c -f $ZipPath -C $Packaged Windows
+    # tar ships with Windows 10+ and zips much faster than Compress-Archive. The folder is renamed while zipping so the
+    # zip unzips to SignSaathi\ rather than Windows\; the staging manifests are left out, since the app doesn't read them.
+    Rename-Item $AppDir 'SignSaathi'
+    try {
+        tar -a -c -f $ZipPath --exclude 'Manifest_*.txt' -C $Packaged SignSaathi
+        if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE." }
+    }
+    finally {
+        Rename-Item (Join-Path $Packaged 'SignSaathi') 'Windows'
+    }
     Write-Host ("Zipped {0:N2} GB to {1}" -f ((Get-Item $ZipPath).Length / 1GB), $ZipPath)
 }
