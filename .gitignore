@@ -35,3 +35,6 @@ Packaged/
 
 # Cook file-open-order logs (BuildCookRun -fileopenlog)
 Build/**/FileOpenOrder/
+
+# Lesson videos and SRTs copied in for the handover (originals: SignSaathi/Dataset)
+/Dataset/

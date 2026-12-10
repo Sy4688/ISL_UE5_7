@@ -26,6 +26,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "PixelStreamingInputComponent.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -187,6 +188,63 @@ UAnimMontage* AISLController::FindSignMontage(const FString& SignName) const
 	return Montage ? Montage->Get() : nullptr;
 }
 
+namespace
+{
+	/**
+	 * Marks of the trainer's sign clips from Content/SignData/sign_index.json (written by isl_signs.analyse_all), by
+	 * clip package path. c0..c1 is the sign itself with the trainer's 1-3 s hold trimmed, so a sign that is
+	 * followed by another hands over at the end of the sign, not after the hold.
+	 */
+	const TMap<FString, FISLSignTiming>& GetSignIndexMarks()
+	{
+		static TMap<FString, FISLSignTiming> Marks;
+		static bool bLoaded = false;
+		if (bLoaded)
+		{
+			return Marks;
+		}
+		bLoaded = true;
+		FString Text;
+		if (!FFileHelper::LoadFileToString(Text, *(FPaths::ProjectContentDir() / TEXT("SignData/sign_index.json"))))
+		{
+			return Marks;
+		}
+		TSharedPtr<FJsonObject> Root;
+		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid())
+		{
+			return Marks;
+		}
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Sign : Root->Values)
+		{
+			const TSharedPtr<FJsonObject> Entry = Sign.Value->AsObject();
+			const TSharedPtr<FJsonObject>* Clips = nullptr;
+			if (!Entry.IsValid() || !Entry->TryGetObjectField(TEXT("clips"), Clips))
+			{
+				continue;
+			}
+			for (const TPair<FString, TSharedPtr<FJsonValue>>& Clip : (*Clips)->Values)
+			{
+				const TSharedPtr<FJsonObject> M = Clip.Value->AsObject();
+				FString Path;
+				if (!M.IsValid() || !M->TryGetStringField(TEXT("path"), Path))
+				{
+					continue;
+				}
+				FISLSignTiming Timing;
+				Timing.bHasMotion = true;
+				Timing.Length = M->GetNumberField(TEXT("length"));
+				Timing.MotionStart = M->GetNumberField(TEXT("m0"));
+				Timing.SignStart = M->GetNumberField(TEXT("c0"));
+				Timing.SignEnd = M->GetNumberField(TEXT("c1"));
+				Timing.MotionEnd = M->GetNumberField(TEXT("m1"));
+				Marks.Add(Path, Timing);
+			}
+		}
+		UE_LOG(LogISL, Log, TEXT("Sign marks for %d clips from sign_index.json."), Marks.Num());
+		return Marks;
+	}
+}
+
 FISLSignTiming AISLController::GetSignTiming(UAnimMontage* Montage)
 {
 	if (!Montage)
@@ -196,6 +254,17 @@ FISLSignTiming AISLController::GetSignTiming(UAnimMontage* Montage)
 	if (const FISLSignTiming* Cached = SignTimingCache.Find(Montage))
 	{
 		return *Cached;
+	}
+	// The trainer clips' marks, when the montage plays one of them; otherwise measure the montage.
+	if (Montage->SlotAnimTracks.Num() > 0 && Montage->SlotAnimTracks[0].AnimTrack.AnimSegments.Num() > 0)
+	{
+		if (const UAnimSequenceBase* Clip = Montage->SlotAnimTracks[0].AnimTrack.AnimSegments[0].GetAnimReference())
+		{
+			if (const FISLSignTiming* Marks = GetSignIndexMarks().Find(Clip->GetPackage()->GetName()))
+			{
+				return SignTimingCache.Add(Montage, *Marks);
+			}
+		}
 	}
 	return SignTimingCache.Add(Montage, ISLSignTiming::Analyze(*Montage, TimingSettings));
 }

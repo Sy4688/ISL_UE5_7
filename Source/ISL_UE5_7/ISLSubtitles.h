@@ -34,11 +34,16 @@ namespace ISLSubtitles
 	inline constexpr float MinSpeed = 1.f;
 	inline constexpr float MaxSpeed = 3.f;
 
-	/** Parses .srt text into blocks that have text. */
+	/** Parses .srt text into blocks that have text. A block is a timestamp, the English line(s) and the ISL gloss;
+	 *  Text and Words are the gloss (the last line), which is what is signed. */
 	ISL_UE5_7_API TArray<FISLSubtitle> ParseSrt(const FString& Content);
 
 	/** The sign name the extension sends for a subtitle word: lower case, letters and digits only. */
 	ISL_UE5_7_API FString ToSignName(const FString& Word);
+
+	/** A gloss line's words as sign names: contractions the gloss splits are joined when that sign exists
+	 *  ("i m" -> im), and number words become digits when only the digit has a sign. */
+	ISL_UE5_7_API TArray<FString> ToSignNames(TConstArrayView<FString> Words, TFunctionRef<float(const FString&)> GetDuration);
 
 	/**
 	 * Computes each sign's send time and speed: each block's signs are sped up to fit between its start and

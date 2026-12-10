@@ -70,7 +70,7 @@ def _folder(take, sub=''):
 
 def find_parts(take, folder=None):
     """FBX files named <take>_ue5.fbx (part 1) and <take>_PART<n>_ue5.fbx, ordered by part."""
-    folder = folder or os.path.join(os.path.expanduser('~'), 'Downloads')
+    folder = folder or ROKOKO_FBX_DIR
     pattern = re.compile(r'^%s(?:_PART(\d+))?(?:_ue5)?\.fbx$' % re.escape(take), re.IGNORECASE)
     parts = []
     for path in glob.glob(os.path.join(folder, '*.fbx')):
@@ -433,7 +433,8 @@ CLIP_HANG_MIN = 1.0       # s: ...for at least this long (twice CLIP_REST_EASE: 
                           # rest pose, and blending towards it only added motion, 516 cm/s where she moved 210)
 CLIP_REST_EASE = 0.5      # s: the blend into and out of the rest pose, inside the hanging stretch (0.35 s moved the
                           # wrist up to 280 cm/s on the way out)
-CLIP_REST_POSE = ('/Game/OldRetarget/greedy_Anim', 3.16)   # ABP_ISL's rest pose: hands down, palms to the thighs
+CLIP_REST_POSE = ('/Game/Signs/A_ISL_Rest', 0.0)   # ABP_ISL's rest pose: hands down, palms to the thighs (greedy_Anim
+#                                                    at 3.16 s until 2026-11-27, baked into this one-frame clip)
 CLIP_REST_CLEAR = 1.0     # cm the rest pose's hand and sleeves clear the clothing by (it is swung until they do)
 CLIP_REST_SWING = (20.0, 10.0)   # degrees the rest pose's upper arm may swing out, and back
 CLIP_REST_BUMP = (30.0, 0.02)    # degrees the arm may swing out or forward on its way into or out of the rest pose, to
@@ -1758,7 +1759,7 @@ def build_sequence(take, anims, blend=BLEND, placements=None, lesson=None):
 
 # --- Lesson reference and automatic sync --------------------------------------------------------------------------
 
-DATASET = r'D:\SignSaathi\Dataset'
+from signsaathi_paths import DATASET, ROKOKO_FBX_DIR   # machine-specific folders: Config/SignSaathiPaths.json
 SYNC_HZ = 10
 RESTART_WINDOW = 90.0   # how far back (s) a later part may start re-signing
 ARM_BONES = ['upperarm_l', 'lowerarm_l', 'hand_l', 'upperarm_r', 'lowerarm_r', 'hand_r']
@@ -2051,7 +2052,8 @@ _render_state = {}
 
 def _ffmpeg():
     import shutil
-    for p in (shutil.which('ffmpeg'), r'C:\ffmpeg\ffmpeg.exe'):
+    from signsaathi_paths import FFMPEG
+    for p in (FFMPEG, shutil.which('ffmpeg')):
         if p and os.path.exists(p):
             return p
     return None

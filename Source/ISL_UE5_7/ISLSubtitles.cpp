@@ -27,41 +27,89 @@ namespace ISLSubtitles
 
 	TArray<FISLSubtitle> ParseSrt(const FString& Content)
 	{
-		TArray<FString> Blocks;
-		Content.Replace(TEXT("\r\n"), TEXT("\n")).TrimStartAndEnd().ParseIntoArray(Blocks, TEXT("\n\n"));
+		// Blocks are found by their timestamp lines, so a missing blank line between two blocks does no harm.
+		TArray<FString> Lines;
+		Content.Replace(TEXT("\r\n"), TEXT("\n")).ParseIntoArray(Lines, TEXT("\n"), false);
+		TArray<int32> Stamps;
+		for (int32 Index = 0; Index < Lines.Num(); ++Index)
+		{
+			if (Lines[Index].Contains(TEXT("-->")))
+			{
+				Stamps.Add(Index);
+			}
+		}
 
 		TArray<FISLSubtitle> Subtitles;
-		for (const FString& Block : Blocks)
+		for (int32 Block = 0; Block < Stamps.Num(); ++Block)
 		{
-			TArray<FString> Lines;
-			Block.TrimStartAndEnd().ParseIntoArray(Lines, TEXT("\n"), false);
-			if (Lines.Num() < 2)
+			const int32 Stop = Stamps.IsValidIndex(Block + 1) ? Stamps[Block + 1] : Lines.Num();
+			TArray<FString> Body;
+			for (int32 Index = Stamps[Block] + 1; Index < Stop; ++Index)
 			{
-				continue;
+				FString Line = Lines[Index].TrimStartAndEnd();
+				if (!Line.IsEmpty())
+				{
+					Body.Add(MoveTemp(Line));
+				}
 			}
-
-			const int32 TimestampLine = Lines.IndexOfByPredicate([](const FString& Line) { return Line.Contains(TEXT("-->")); });
-			if (TimestampLine == INDEX_NONE)
+			if (Stamps.IsValidIndex(Block + 1) && !Body.IsEmpty() && Body.Last().IsNumeric())
+			{
+				Body.Pop();		// the next block's number
+			}
+			if (Body.IsEmpty())
 			{
 				continue;
 			}
 
 			FString Start;
 			FString End;
-			Lines[TimestampLine].Split(TEXT("-->"), &Start, &End);
-			const FString Text = FString::Join(TArrayView<const FString>(Lines).RightChop(TimestampLine + 1), TEXT(" ")).TrimStartAndEnd();
-			if (Text.IsEmpty())
-			{
-				continue;
-			}
+			Lines[Stamps[Block]].Split(TEXT("-->"), &Start, &End);
 
+			// Blocks are: timestamp, English line(s), ISL gloss. The gloss, always the last line, is what is signed.
 			FISLSubtitle& Subtitle = Subtitles.AddDefaulted_GetRef();
 			Subtitle.Start = ParseTimestamp(Start);
 			Subtitle.End = ParseTimestamp(End);
-			Subtitle.Text = Text;
-			Text.ParseIntoArrayWS(Subtitle.Words);
+			Subtitle.Text = Body.Last();
+			Subtitle.Text.ParseIntoArrayWS(Subtitle.Words);
 		}
 		return Subtitles;
+	}
+
+	TArray<FString> ToSignNames(TConstArrayView<FString> Words, TFunctionRef<float(const FString&)> GetDuration)
+	{
+		static const TMap<FString, FString> NumberWords = {
+			{ TEXT("zero"), TEXT("0") }, { TEXT("one"), TEXT("1") }, { TEXT("two"), TEXT("2") }, { TEXT("three"), TEXT("3") },
+			{ TEXT("four"), TEXT("4") }, { TEXT("five"), TEXT("5") }, { TEXT("six"), TEXT("6") }, { TEXT("seven"), TEXT("7") },
+			{ TEXT("eight"), TEXT("8") }, { TEXT("nine"), TEXT("9") }, { TEXT("ten"), TEXT("10") }, { TEXT("hundred"), TEXT("100") },
+			{ TEXT("thousand"), TEXT("1000") } };
+
+		TArray<FString> Names;
+		for (int32 Index = 0; Index < Words.Num(); ++Index)
+		{
+			FString Name = ToSignName(Words[Index]);
+			// The gloss splits contractions ("i m", "they re"); the sign is one clip (im, theyre).
+			if (Words.IsValidIndex(Index + 1))
+			{
+				static const TSet<FString> ContractionTails = { TEXT("s"), TEXT("m"), TEXT("re"), TEXT("ve"), TEXT("ll"), TEXT("t"), TEXT("d") };
+				const FString Next = ToSignName(Words[Index + 1]);
+				const FString Joined = Name + Next;
+				if (ContractionTails.Contains(Next) && GetDuration(Joined) > 0.f)
+				{
+					Names.Add(Joined);
+					++Index;
+					continue;
+				}
+			}
+			if (const FString* Digit = NumberWords.Find(Name); Digit && GetDuration(Name) <= 0.f && GetDuration(*Digit) > 0.f)
+			{
+				Name = *Digit;
+			}
+			if (!Name.IsEmpty())
+			{
+				Names.Add(MoveTemp(Name));
+			}
+		}
+		return Names;
 	}
 
 	FString ToSignName(const FString& Word)
@@ -83,7 +131,8 @@ namespace ISLSubtitles
 		for (int32 Index = 0; Index < Subtitles.Num(); ++Index)
 		{
 			const FISLSubtitle& Subtitle = Subtitles[Index];
-			const int32 NumWords = Subtitle.Words.Num();
+			const TArray<FString> Names = ToSignNames(Subtitle.Words, GetDuration);
+			const int32 NumWords = Names.Num();
 			if (NumWords == 0)
 			{
 				continue;
@@ -93,13 +142,11 @@ namespace ISLSubtitles
 			const double BlockEnd = Subtitles.IsValidIndex(Index + 1) ? Subtitles[Index + 1].Start : Subtitle.End;
 			const double Available = BlockEnd - Subtitle.Start;
 
-			TArray<FString> Names;
 			TArray<float> Durations;
 			float TotalDuration = 0.f;
-			for (const FString& Word : Subtitle.Words)
+			for (const FString& Name : Names)
 			{
-				Names.Add(ToSignName(Word));
-				const float Duration = GetDuration(Names.Last());
+				const float Duration = GetDuration(Name);
 				Durations.Add(Duration > 0.f ? Duration : 1.f);
 				TotalDuration += Durations.Last();
 			}
