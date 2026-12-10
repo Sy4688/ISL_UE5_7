@@ -1,0 +1,8 @@
+{
+  "_comment": "Machine-specific folders for the SignSaathi Python tools (Content/Python). Edit these on a new PC. '~' means your user folder; a relative path counts from the project folder. Read by Content/Python/signsaathi_paths.py.",
+  "dataset": "Dataset",
+  "ffmpeg": "C:/Users/saran/AppData/Local/Microsoft/WinGet/Links/ffmpeg.exe",
+  "trainer_fbx_dir": "~/Downloads/SignSaathi/Source recordings/trainer video",
+  "rokoko_fbx_dir": "~/Downloads",
+  "output_dir": "~/Downloads/SignSaathi"
+}
