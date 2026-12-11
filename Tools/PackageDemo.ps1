@@ -7,7 +7,7 @@
 param(
     [switch]$SkipCook,
     [switch]$Zip,
-    [string]$EngineDir = 'D:\UE_5.7'
+    [string]$EngineDir = 'C:\Program Files\Epic Games\UE_5.9'
 )
 $ErrorActionPreference = 'Stop'
 

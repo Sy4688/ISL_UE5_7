@@ -11,6 +11,8 @@
 
 ---
 
+> **UE 5.9 migration status (branch `ue5-9-upgrade`, 2026-12-11).** Done: C++ module `ISL_UE5_7` compiles and links on 5.9 with no code changes (only the two `*.Target.cs` files moved to `BuildSettingsVersion.V8`); the editor opens the project; built-in Unreal MCP connects (see 3.1 item 7); EngineWire disabled. **Not verified yet:** the Python tools (`isl_signs`, `rokoko_take`, `sync_*`) and Movie Render Queue on 5.9, hand and elbow poses and the neutral idle stance, Rokoko and MetaHuman plugin versions, and the packaged demo (`Tools/PackageDemo.ps1` now defaults to the 5.9 path but has not been run). Notes below that say "5.7" describe how it worked on Paul's 5.7.4.
+
 ## Contents
 
 1. What SignSaathi is, who you're working with
@@ -101,8 +103,8 @@ Also **not** transferred (gone from Paul's Downloads by 2026-12-01): the 300 tra
 
 ### 3.1 Machine setup checklist
 
-1. **Unreal Engine 5.7.4** (Paul's version; older 5.7 builds may refuse the assets).
-2. **Visual Studio 2022** with "Game development with C++". The project is C++. `Binaries` were rebuilt on 2026-12-01, so it should open without compiling, but any C++ change needs VS.
+1. **Unreal Engine 5.9.0** (this branch, `ue5-9-upgrade`; the `demo-app` branch stays on Paul's 5.7.4). Engine path here: `C:\Program Files\Epic Games\UE_5.9`.
+2. **Visual Studio** with "Game development with C++" (2026 / MSVC 14.52 builds 5.9; UE warns it is newer than the preferred 14.50). The targets use `BuildSettingsVersion.V8` and `EngineIncludeOrderVersion.Unreal5_9`. The project is C++. `Binaries` were rebuilt on 2026-12-01, so it should open without compiling, but any C++ change needs VS.
 3. **ffmpeg** (Paul's: `C:\ffmpeg\ffmpeg.exe`; on PATH also works).
 4. **Plugins** in the `.uproject` from Fab: `BlueprintScreenshotTool`, `GraphPrinter`. Install them, or let Unreal disable them (the project doesn't use them).
 5. **First launch** pip-installs numpy/scipy for the Python tools (PythonFoundationPackages); it needs internet. Shaders compile for a while.
@@ -117,11 +119,13 @@ Also **not** transferred (gone from Paul's Downloads by 2026-12-01): the 300 tra
    }
    ```
    `dataset` is relative to the project (the transfer copy ships `Dataset/`); `~` is the user folder. Paul's own copy still says `D:/SignSaathi/Dataset`.
-7. **MCP.** The project ships the **EngineWire** plugin (`Plugins/EngineWire`, v0.6.0, github.com/ChiR24/Unreal_mcp). Paul's Claude reached it over HTTP (`http://127.0.0.1:3000/mcp` with a capability token). Tool names used in this file (`system_control.execute_python`, `control_editor.*`, `blueprint.edit_graph`, `animation_physics.*`) are EngineWire's.
-   - **If your Unreal MCP is a different plugin**, that's fine: everything heavy here is plain editor Python (`import isl_signs`, `import rokoko_take`). Use your MCP's "run Python in the editor" tool. If two MCP plugins conflict, disable one under Edit → Plugins.
+7. **MCP (UE 5.9: built in).** 5.9 ships Epic's own **Unreal MCP** plugin (`ModelContextProtocol`, experimental). **EngineWire is disabled** in this copy (`Plugins/EngineWire/EngineWire.uplugin.disabled`; it does not compile on 5.9) and is not needed.
+   - Start it: **Edit -> Editor Preferences -> Model Context Protocol** -> **Start Server** (tick **Auto Start Server** to skip this), then **Generate Client Config**. That writes `.mcp.json` with `unreal-mcp` at `http://127.0.0.1:8000/mcp`. Run `claude` from the project root, approve the server, check `/mcp`.
+   - The server exposes **4 top-level tools**: `list_toolsets`, `describe_toolsets`, `describe_tools` and `call_tool`. Real work goes through `call_tool` with a `toolset_name` (for example `UnrealEd.EditorActorSubsystem`, `UMGEditor.WidgetBlueprintEditorSubsystem`). Always `describe_tools` first: the old EngineWire names (`system_control.execute_python`, `control_editor.*`, `blueprint.edit_graph`, `animation_physics.*`) **do not exist** here.
+   - Everything heavy in this project is plain editor Python (`import isl_signs`, `import rokoko_take`). Run it through a toolset that runs Python in the editor, or with `-ExecCmds="py <path>"`.
    - If Claude Code starts before the editor, the MCP fails to connect; `/mcp` reconnects once the editor is up. The connection also drops when the editor restarts.
 8. **Pixel Streaming bridge** (only for the live extension path; not needed for animating or rendering). It lives in the **engine install**, so a fresh engine doesn't have it. With the editor closed:
-   `powershell -File Tools/PixelStreamingPatch/Apply-ISLForwarder.ps1 -EngineDir "<UE_5.7 folder>"`, then rebuild the game target (`ISL_UE5_7`). Details in 6.4; the snippet is in Appendix B.
+   `powershell -File Tools/PixelStreamingPatch/Apply-ISLForwarder.ps1 -EngineDir "<UE_5.9 folder>"`, then rebuild the game target (`ISL_UE5_7`). Details in 6.4; the snippet is in Appendix B.
 9. **`BP_ISLController1` → `TestSubtitleFile`** is an absolute path on Paul's PC (`D:/SignSaathi/isl-extension/subs/video7.srt`). Point it at your copy of `isl-extension/subs/video7.srt` (or a copy of `Dataset/SRT Files/06 - ….srt`), or `ISL.Srt` won't find it.
 10. Open the level **Main**. Vivian stands in a dark slate studio.
 11. Run **Appendix A** (`verify_signsaathi.py`) through the MCP's Python tool and go through its FAIL lines with the sections below.
@@ -244,7 +248,7 @@ Unreal units are centimetres; rotation is pitch/yaw/roll in degrees. Vivian face
 
 **`/Game/ABP_ISL`** (Anim Blueprint, parent C++ `UISLAnimInstance`, skeleton `metahuman_base_skel`). AnimGraph:
 `Sequence Evaluator` (Sequence **`/Game/Signs/A_ISL_Rest`**, **Explicit Time 0**, exposed pin default set to 0) → `Slot 'DefaultSlot'` → **`Inertialization`** → Output Pose.
-The Inertialization node is required: montage inertial blends do nothing without it. To rebuild with EngineWire: `blueprint.edit_graph` with `nodeType` `AnimGraphNode_SequenceEvaluator` / `AnimGraphNode_Slot` / `AnimGraphNode_Inertialization`, asset via `animation_physics.configure_anim_graph_node`, and `set_pin_default_value` for `ExplicitTime` (the node property alone isn't enough).
+The Inertialization node is required: montage inertial blends do nothing without it. To rebuild it through the 5.9 MCP, `list_toolsets` for the Anim Blueprint / Blueprint toolsets and `describe_tools` first (the EngineWire tool names that older notes used no longer exist). Set the `ExplicitTime` pin default as a pin default, not only as a node property.
 
 ### 3.4 Rigs and retargeters
 
@@ -468,7 +472,7 @@ A page can't call into an iframe's JavaScript, and Epic's stock player ignores w
 
 ## 8. MCP and editor-Python gotchas
 
-- EngineWire: each consent nonce from `describe` is single-use; describe again before every consent-gated execute; don't run describe and execute in parallel.
+- 5.9 MCP: `describe_tools` before `call_tool`; the schemas are the source of truth. (The old EngineWire note about single-use consent nonces no longer applies.)
 - Calls over ~60 s go to the background and their output can get lost: use `Saved/Temp/run_to_file.py` (`RUN_SCRIPT`, `RUN_OUT`, `RUN_GLOBALS`), or swap `sys.stdout` for a `StringIO`. `sys.__stdout__` is None in the editor. Script output never reaches the editor log.
 - Unreal's Python can't be interrupted: time new tools on Video 7 part 2 (3,100 frames) before part 1 (16,327).
 - `EditorAssetLibrary.delete_asset` fails while a Python variable still references the asset: do the work in a function, `gc.collect()`, `unreal.SystemLibrary.collect_garbage()`, then delete.
@@ -518,7 +522,7 @@ A page can't call into an iframe's JavaScript, and Epic's stock player ignores w
 6. Extension cleanup: hard-coded `VIDEO_MAP`, unused popup fields, unused `isl_animation_command`, `<all_urls>`.
 7. Verify live descriptor quoting through a real stream.
 8. Pixel Streaming v1 (`UPixelStreamingInput`); v2's component isn't exported for C++.
-9. Package trims: disable unused plugins for the game target (OpenCV/NNE DLLs), but EngineWire pulls in MovieRenderPipeline and nDisplay must stay.
+9. Package trims: disable unused plugins for the game target (OpenCV/NNE DLLs), but keep MovieRenderPipeline (the `.uproject` enables it); nDisplay must stay.
 
 ---
 

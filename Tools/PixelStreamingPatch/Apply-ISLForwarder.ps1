@@ -3,12 +3,12 @@
 # hands `command` to Unreal with emitUIInteraction, which arrives in AISLController::OnMessageReceived.
 #
 # Usage (PowerShell, with the editor closed):
-#   .\Apply-ISLForwarder.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.7"
+#   .\Apply-ISLForwarder.ps1 -EngineDir "C:\Program Files\Epic Games\UE_5.9"
 # Safe to re-run: a player.js that already has the forwarder is left alone. The first run keeps player.js.bak.
 # Re-run after every engine update or reinstall (it overwrites player.js). Then rebuild the game target, which copies
 # the web servers into the project's Samples/PixelStreaming.
 param(
-    [string]$EngineDir = "C:\Program Files\Epic Games\UE_5.7"
+    [string]$EngineDir = "C:\Program Files\Epic Games\UE_5.9"
 )
 
 $snippet = Get-Content -Raw (Join-Path $PSScriptRoot "isl_forwarder.js")
